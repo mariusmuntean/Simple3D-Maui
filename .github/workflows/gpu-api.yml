@@ -25,8 +25,9 @@ jobs:
           set -o pipefail
           dotnet run --project tests/Simple3D.Gpu.Tests -c Release -- --performance | tee artifacts/gles-validation.log
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: failure()
         with:
           name: gles-validation
+          retention-days: 3
           path: artifacts/gles-validation.log
           if-no-files-found: warn
