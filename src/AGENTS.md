@@ -1,36 +1,27 @@
-# AGENTS.md — libraries
-
-Applies to `src/Simple3D.Core` and `src/Simple3D.Maui`. See the root `AGENTS.md` for toolchain, tests and releases; `docs/site/architecture.md` and `docs/site/hardware-rendering.md` for the full pipeline.
+# AGENTS.md: libraries
 
 ## Simple3D.Core
 
-Portable, depends only on .NET 10 / `System.Numerics`. **Never add a MAUI or SkiaSharp dependency here**; Core must render and pick in a plain console app.
-
-- `Shape` and `Mesh` trees are immutable. Transforms return copies with absolute values; animation replaces shapes with `Scene.Replace` (on the UI thread when hosted in `SceneView`). Keep logical child order stable across replacements so selection carries over.
-- `DepthRenderer` is the software rasterizer. Each pixel stores color and the winning leaf-shape ID; picking reads that ID buffer and never re-tests geometry, so hidden triangles can't win a tap.
-- `Render` returns owned frames that stay valid after later renders. `RenderInto` reuses a `RenderTarget`'s arrays; a failed `RenderInto` invalidates picking. A renderer instance is not thread-safe.
-- Work is bounded: 2,048 px max dimension, 100k node visits, 1M triangles, 16M raster samples per frame. Keep new features within these budgets.
-- `GpuScene` prepares geometry for native GPUs (vertex layout, skinning data, morph-target packing) without any native types; device ownership belongs in Maui.
-- `GltfReader`/`Skeleton` handle rigged glTF/VRM; `ObjReader` imports OBJ geometry.
-- `SceneRenderer` is a legacy projected-triangle API kept for compatibility; new work goes through `DepthRenderer`.
-- Scope: opaque geometry only. No transparency, PBR or shadows.
+- No MAUI or SkiaSharp dependency, ever. Core must render and pick in a plain console app; native graphics types belong in Maui (`GpuScene` prepares data only).
+- Shapes and meshes are immutable; animation replaces shapes with `Scene.Replace`. Keep logical child order stable across replacements, or selection is lost.
+- Picking reads the per-pixel shape-ID buffer written by `DepthRenderer`; don't add a second geometry pass.
+- Frames from `Render` stay valid after later renders. `RenderInto` reuses its target, and a failed `RenderInto` must invalidate picking. Renderer instances are not thread-safe.
+- Keep work within the frame limits (2,048 px, 100k node visits, 1M triangles, 16M raster samples).
+- `SceneRenderer` is a legacy API kept for compatibility; build new features on `DepthRenderer`.
+- Opaque geometry only: transparency, PBR and shadows are out of scope.
 
 ## Simple3D.Maui
 
-- `SceneView` is a `ContentView`, split into `SceneView.cs` (software path, gestures, selection, label layout) and `SceneView.Hardware.cs` (backend selection and GPU surface).
-- `RenderingMode.Auto` tries Metal (Apple) or OpenGL ES 3 (Android) and falls back to software with a diagnostic; `Hardware` reports failure (`RenderingFailed`) and never silently falls back. A transient failure must keep hardware; a permanent one in Auto falls back.
-- `Rendering/` holds the shared `GpuSurface` view/handler, `GpuFrame` and the `GpuResources` cache. `Platforms/Apple` (Metal) and `Platforms/Android` (GLES) hold the renderers and shaders.
-- Labels are always a SkiaSharp overlay drawn after geometry, without depth testing, and must stay in sync with the GPU frame.
-- `CaptureFrame` always returns an owned software snapshot, whatever the backend.
-- `FrameClock` drives animation at the display's refresh rate.
-- On handler disconnect, release subscriptions and native resources.
+- `RenderingMode.Hardware` reports failure and never falls back silently. `Auto` falls back to software only on permanent failure; a transient one (backgrounded iOS submission, lost EGL context) keeps hardware.
+- Labels are a SkiaSharp overlay drawn after geometry and must stay in sync with the GPU frame.
+- `CaptureFrame` returns an owned software snapshot on every backend.
+- Release native resources and subscriptions on handler disconnect.
 
-## How tests compile this code
+## Tests compile these sources directly
 
-- `Simple3D.Maui.Tests` targets plain `net10.0` and compiles `Simple3D.Maui/*.cs` and `Rendering/*.cs` via `<Compile Include>`, without the `Platforms/` folders. Any new top-level or `Rendering/` file is picked up automatically and **must compile without platform APIs**.
-- `Simple3D.Gpu.Tests` links `Rendering/GpuFrame.cs`, `Rendering/GpuResources.cs` and the Android `Gles*.cs` files directly (`SIMPLE3D_GLES_TESTS`) and runs them on desktop Mesa EGL. Keep those files free of Android-only APIs outside the existing guards.
-- Probe counters and fault hooks compile only in Debug or with `-p:EnableNativeRenderProbe=true` (which also exposes internals to `Simple3D.Demo`). Never ship a Release build with that property.
+- `tests/Simple3D.Maui.Tests` targets plain `net10.0` and includes `Simple3D.Maui/*.cs` and `Rendering/*.cs` by path, without `Platforms/`. New files there are picked up automatically and must compile without platform APIs.
+- `tests/Simple3D.Gpu.Tests` includes `Rendering/GpuFrame.cs`, `Rendering/GpuResources.cs` and `Platforms/Android/Gles*.cs` and runs them on desktop EGL (`SIMPLE3D_GLES_TESTS`). Keep Android-only APIs in those files behind the existing guards.
 
-## Before merging GPU changes
+## Probes
 
-Run the native probes on all three targets (`samples/AGENTS.md` lists the scripts) and require their completion markers `NATIVE_GPU_PROBE_PASS` and `NATIVE_GPU_VIEW_PROBE_PASS`; GPU unavailability is a failure, not a skip. CPU timings never stand in for displayed FPS.
+Probe counters and fault hooks compile only in Debug or with `-p:EnableNativeRenderProbe=true`. Never ship a Release build with that property. Before merging GPU changes, run the native probes on all three platforms; they must print `NATIVE_GPU_PROBE_PASS` and `NATIVE_GPU_VIEW_PROBE_PASS`, and an unavailable GPU counts as failure.
