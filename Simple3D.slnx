@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/samples/">
+    <Project Path="samples/Simple3D.Demo/Simple3D.Demo.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/Simple3D.Core/Simple3D.Core.csproj" />
+    <Project Path="src/Simple3D.Maui/Simple3D.Maui.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Simple3D.Core.Tests/Simple3D.Core.Tests.csproj" />
+    <Project Path="tests/Simple3D.Gpu.Tests/Simple3D.Gpu.Tests.csproj" />
+    <Project Path="tests/Simple3D.Maui.Tests/Simple3D.Maui.Tests.csproj" />
+  </Folder>
+</Solution>

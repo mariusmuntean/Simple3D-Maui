@@ -62,7 +62,7 @@ Choose `RenderingMode.Auto` (default), `Software`, or `Hardware` on `SceneView`.
 
 ![The gallery: scene grid, the Surface viewer and Mirror](docs/site/images/gallery.png)
 
-Open [Simple3D.sln](Simple3D.sln) in Rider or another MAUI IDE (see [develop](#develop) for the toolchain). Choose **Simple3D.Demo** and an Android device, iOS simulator or Mac Catalyst target.
+Open [Simple3D.slnx](Simple3D.slnx) in Rider or another MAUI IDE (see [develop](#develop) for the toolchain). Choose **Simple3D.Demo** and an Android device, iOS simulator or Mac Catalyst target.
 
 The gallery opens on a grid of scenes; each card opens a full-screen viewer with camera controls, frame statistics and an Animate button. On tablets and Mac a sidebar lists the scenes next to the viewer. The five examples progress from [Equipment](samples/Simple3D.Shared/Equipment.cs) for primitives, labels and an imported controller with a mapped display, through [Telemetry](samples/Simple3D.Shared/Telemetry.cs) for data updates, [Surface](samples/Simple3D.Shared/Surface.cs) for height-based vertex colors and [Robot Arm](samples/Simple3D.Shared/RobotArm.cs) for hierarchy, to [Gantry Crane](samples/Simple3D.Shared/GantryCrane.cs) for coordinated motion. In Surface, **Shading** (Smooth / Flat) compares normals and **Light from** (Left / Right) moves the directional light. Then open **Mirror**: point the camera at someone (whole body, waist up, or just the face) and the chosen character copies their pose, face and head in real time; see [the Mirror example](docs/site/examples.md#mirror). Each scene file contains one scene and its animation. The gallery pauses animation in the background; press Animate to resume.
 
