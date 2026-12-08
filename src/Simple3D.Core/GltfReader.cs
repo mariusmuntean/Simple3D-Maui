@@ -75,8 +75,7 @@ public sealed class GltfModel
                 values[target] = Math.Min(1, values[target] + intensity * weight);
             }
         }
-        foreach (var (mesh, values) in weights) shape = shape.WithMorphWeights(mesh, values, required: false);
-        return shape;
+        return shape.WithMorphWeights(weights);
     }
 
     /// <summary>Creates the default scene. Without a decoder, textures use only their base color.</summary>
@@ -429,10 +428,10 @@ public static class GltfReader
                 {
                     var bind = inverse is null ? Matrix4x4.Identity : Matrix(Enumerable.Range(0, 16).Select(k => inverse.F(j, k)).ToArray());
                     // Skinning drops w on the CPU but not on the GPU: only affine binds keep both renderers in agreement.
-                    if (MathF.Abs(bind.M14) + MathF.Abs(bind.M24) + MathF.Abs(bind.M34) + MathF.Abs(bind.M44 - 1) > 1e-4f) throw Error("Inverse bind matrices must be affine.");
+                    if (!Skeleton.IsAffine(bind)) throw Error("Inverse bind matrices must be affine.");
                     binds[source[j]] = bind;
                 }
-                var group = groups.FindIndex(g => binds.Keys.Any(g.ContainsKey) && binds.All(b => !g.TryGetValue(b.Key, out var other) || Close(other, b.Value)) &&
+                var group = groups.FindIndex(g => binds.Keys.Any(g.ContainsKey) && binds.All(b => !g.TryGetValue(b.Key, out var other) || Skeleton.IsCloseTo(other, b.Value)) &&
                     g.Keys.Union(binds.Keys).Count() <= Skeleton.MaximumJoints);
                 if (group < 0) { groups.Add(new(binds)); group = groups.Count - 1; }
                 else foreach (var (node, bind) in binds) groups[group][node] = bind;
@@ -464,13 +463,6 @@ public static class GltfReader
                 skeletons[g] = new Skeleton(joints, rootTransform);
             }
             for (var s = 0; s < skins.Length; s++) remaps[s] = sources[s].Select(j => jointMaps[skinGroups[s]][j]).ToArray();
-        }
-
-        private static bool Close(Matrix4x4 a, Matrix4x4 b)
-        {
-            var d = a - b;
-            return MathF.Abs(d.M11) + MathF.Abs(d.M12) + MathF.Abs(d.M13) + MathF.Abs(d.M21) + MathF.Abs(d.M22) + MathF.Abs(d.M23) +
-                MathF.Abs(d.M31) + MathF.Abs(d.M32) + MathF.Abs(d.M33) + MathF.Abs(d.M41) + MathF.Abs(d.M42) + MathF.Abs(d.M43) < 1e-3f;
         }
 
         private bool IsAncestor(int ancestor, int node)

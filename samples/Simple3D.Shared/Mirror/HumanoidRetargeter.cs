@@ -60,7 +60,6 @@ public sealed class HumanoidRetargeter
     private readonly float[] _segmentLength;
     private readonly Quaternion[] _local, _world, _held, _heldWorld;
     private Vector3 _lastOffset;
-    private bool _lastMirrored;
     private readonly Vector2[] _points = new Vector2[PoseFrame.JointCount];
 
     /// <summary>How far, in skeleton units, the character moves sideways when the person reaches the image edge.</summary>
@@ -160,13 +159,13 @@ public sealed class HumanoidRetargeter
             points[i] = new(mirrored ? -x : x, .5f - source.Y);
         }
         Vector2 P(BodyJoint joint) => points[(int)joint];
-        if (landmarks[(int)BodyJoint.LeftShoulder].Confidence < MinimumConfidence || landmarks[(int)BodyJoint.RightShoulder].Confidence < MinimumConfidence)
+        if (Confidence(landmarks, BodyJoint.LeftShoulder, mirrored) < MinimumConfidence || Confidence(landmarks, BodyJoint.RightShoulder, mirrored) < MinimumConfidence)
             return HeadOnly(mirrored, face);
 
         var shoulderCenter = (P(BodyJoint.LeftShoulder) + P(BodyJoint.RightShoulder)) / 2;
         var shoulders = P(BodyJoint.LeftShoulder) - P(BodyJoint.RightShoulder);
         Vector2 hipCenter, up, side;
-        var hipsVisible = landmarks[(int)BodyJoint.LeftHip].Confidence >= MinimumConfidence && landmarks[(int)BodyJoint.RightHip].Confidence >= MinimumConfidence;
+        var hipsVisible = Confidence(landmarks, BodyJoint.LeftHip, mirrored) >= MinimumConfidence && Confidence(landmarks, BodyJoint.RightHip, mirrored) >= MinimumConfidence;
         var bow = 0f;
         if (hipsVisible)
         {
@@ -177,8 +176,11 @@ public sealed class HumanoidRetargeter
             // Bowing toward or away from the camera shortens the torso in the image; people bow forward far more
             // often than they arch back, so a shorter torso bends forward. Small changes are noise, not a bow.
             _torsoFull = MathF.Max(_torsoFull * LengthMemory, _torsoLength);
-            var angle = MathF.Acos(Math.Clamp(_torsoLength / _torsoFull, 0, 1));
-            bow = MathF.Max(0, angle - BowDeadZone) * MathF.PI / 2 / (MathF.PI / 2 - BowDeadZone);
+            if (_torsoFull > 1e-4f)
+            {
+                var angle = MathF.Acos(Math.Clamp(_torsoLength / _torsoFull, 0, 1));
+                bow = MathF.Max(0, angle - BowDeadZone) * MathF.PI / 2 / (MathF.PI / 2 - BowDeadZone);
+            }
         }
         else
         {
@@ -190,8 +192,7 @@ public sealed class HumanoidRetargeter
             hipCenter = shoulderCenter - up * _torsoLength;
             side = 2 * shoulders;
         }
-        var facing = Facing(landmarks, P(BodyJoint.Nose) - shoulderCenter, _torsoLength, side, face);
-        _lastMirrored = mirrored;
+        var facing = Facing(landmarks, P(BodyJoint.Nose) - shoulderCenter, _torsoLength, side, face, mirrored);
         _shoulderSpan = shoulderCenter; _hipSpan = hipCenter;
         // The upper body turns about the vertical axis, bows about its own side-to-side axis, then leans within the image
         // plane along the spine. The pelvis takes a share; the spine bones split the rest so the back curves.
@@ -236,14 +237,14 @@ public sealed class HumanoidRetargeter
             if (limb < 0) return;
             var (_, localDirection, from, to, depthSign) = _limbs[limb];
             // A hidden limb holds its last rotation (the rest pose after a reset) rather than following stale landmarks.
-            if (landmarks[(int)from].Confidence < MinimumConfidence || landmarks[(int)to].Confidence < MinimumConfidence)
+            if (Confidence(landmarks, from, mirrored) < MinimumConfidence || Confidence(landmarks, to, mirrored) < MinimumConfidence)
             {
                 _local[j] = _held[j];
                 _world[j] = _heldWorld[j] = parent * _local[j];
                 return;
             }
             var origin = Vector3.Transform(joints[j].Translation, joints[j].Parent < 0 ? _skeleton.RootTransform : _matrices[joints[j].Parent]);
-            var target = BodyAwareTarget(limb, P(to) - P(from), depthSign * forward, origin, landmarks[(int)to].Confidence, P(to));
+            var target = BodyAwareTarget(limb, P(to) - P(from), depthSign * forward, origin, Confidence(landmarks, to, mirrored), P(to));
             // Swing from last frame's rotation (drifting slightly back toward rest), not from rest: the smallest turn
             // between consecutive frames keeps the twist about the limb continuous, where a swing from a T-pose rest is
             // ambiguous for targets on the far side (an arm across the chest) and could spin the limb half a turn.
@@ -255,8 +256,7 @@ public sealed class HumanoidRetargeter
         }
 
         // Ground the lowest foot, and follow the person across the image within a bounded stage range.
-        var pose = SkeletonPose.Create(_skeleton, _local);
-        var floor = _feet.Min(f => ViewY(pose.WorldTransforms[f].Translation));
+        var floor = _feet.Min(f => ViewY(_matrices[f].Translation));
         var sideways = Math.Clamp(hipCenter.X / (imageAspect / 2), -1, 1) * SidewaysRange;
         var offset = Vector3.Transform(new Vector3(sideways, _restFloor - floor, 0), _fromView);
         // RootOffset is applied before RootTransform; undo its rotation and scale.
@@ -299,7 +299,7 @@ public sealed class HumanoidRetargeter
     // The front-on width is the widest seen, corrected by the face's yaw held over a couple of seconds: someone who stays at
     // three-quarters (a fitness video filmed at an angle) never shows it, but their face says how far they are turned. A
     // glance aside while talking barely moves the held yaw, and a face turned less than AngledStance is ignored.
-    private float Facing(IReadOnlyList<Landmark> landmarks, Vector2 noseOffset, float torsoLength, Vector2 side, FaceFrame? face)
+    private float Facing(IReadOnlyList<Landmark> landmarks, Vector2 noseOffset, float torsoLength, Vector2 side, FaceFrame? face, bool mirrored)
     {
         if (torsoLength < 1e-4f) return _facing;
         var ratio = side.X / torsoLength;
@@ -309,7 +309,7 @@ public sealed class HumanoidRetargeter
         _frontWidth = MathF.Max(MathF.Max(_frontWidth * LengthMemory, frontOn), .2f);
         var cos = Math.Clamp(ratio / _frontWidth, -1, 1);
         // Only while the face is toward the camera: ML Kit estimates a nose position even from behind.
-        if (cos > .2f && landmarks[(int)BodyJoint.Nose].Confidence >= MinimumConfidence && MathF.Abs(noseOffset.X) > .02f * torsoLength)
+        if (cos > .2f && Confidence(landmarks, BodyJoint.Nose, mirrored) >= MinimumConfidence && MathF.Abs(noseOffset.X) > .02f * torsoLength)
             _turnSign = MathF.Sign(noseOffset.X);
         var target = MathF.Atan2(_turnSign * MathF.Sqrt(1 - cos * cos), cos);
         // Smooth along the shorter way around the circle so noisy side views do not flip the character.
@@ -367,6 +367,9 @@ public sealed class HumanoidRetargeter
     }
 
     private float ViewY(Vector3 skeletonPoint) => Vector3.Transform(skeletonPoint, _toView).Y;
+
+    private static float Confidence(IReadOnlyList<Landmark> landmarks, BodyJoint joint, bool mirrored) =>
+        landmarks[(int)(mirrored ? Opposite(joint) : joint)].Confidence;
 
     private static BodyJoint Opposite(BodyJoint joint) => joint switch
     {

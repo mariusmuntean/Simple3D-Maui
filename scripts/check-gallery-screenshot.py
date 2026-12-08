@@ -7,7 +7,13 @@ from PIL import Image
 
 
 def near(pixel, target):
-    return all(abs(actual - expected) <= 8 for actual, expected in zip(pixel, target))
+    # Simulator screenshots may deliver channels as RGB or BGR.
+    return any(all(abs(actual - expected) <= 8 for actual, expected in zip(order, target))
+               for order in (pixel, pixel[::-1]))
+
+
+def is_blue(red, green, blue):
+    return blue >= 150 and blue > red + 60 and blue > green + 15
 
 
 def inspect(path):
@@ -25,7 +31,7 @@ def inspect(path):
                     bounds = [min(bounds[0], x), min(bounds[1], y),
                               max(bounds[2], x), max(bounds[3], y)]
                 # Blue scene accents; the interface itself has no blue unless the renderer fell back to software.
-                if blue >= 150 and blue > red + 60 and blue > green + 15:
+                if is_blue(red, green, blue) or is_blue(blue, green, red):
                     shape_pixels.append((x, y))
         counts[1] = sum(bounds[0] <= x <= bounds[2] and bounds[1] <= y <= bounds[3]
                         for x, y in shape_pixels)

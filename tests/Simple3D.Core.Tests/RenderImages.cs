@@ -15,8 +15,9 @@ internal static class RenderImages
         var selected = args[0] == "--all" ? scenes : scenes.Where(s => s.Name.Equals(args[0], StringComparison.OrdinalIgnoreCase));
         if (args[0] == "--all") Directory.CreateDirectory(args[1]);
         var renderer = new DepthRenderer();
-        foreach (var sample in selected)
+        foreach (var (_, create) in selected)
         {
+            var sample = create();
             var path = args[0] == "--all" ? Path.Combine(args[1], sample.Name + ".ppm") : args[1];
             var frame = renderer.Render(sample.Scene, sample.Camera, 800, 600, 0xFF18243B);
             var pixels = frame.Pixels.Span;

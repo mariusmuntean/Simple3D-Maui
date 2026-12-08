@@ -13,7 +13,8 @@ internal static class MirrorFaceReport
         {
             using var asset = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "Assets", files[1]));
             var model = GltfReader.Read(asset);
-            var h = HeadBounds(model); var height = h.Max.Y - h.Min.Y;
+            var h = Simple3D.Shared.Mirror.MirrorCharacter.FromVrm(model, model.CreateShape()).HeadBounds()!.Value.Head;
+            var height = h.Max.Y - h.Min.Y;
             foreach (var combo in files[2..])
             {
                 var sums = new Dictionary<(SkinnedMesh, int), Vector3>();
@@ -46,10 +47,10 @@ internal static class MirrorFaceReport
         {
             using var asset = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "Assets", file));
             var model = GltfReader.Read(asset);
-            var head = HeadBounds(model);
-            var height = head.Max.Y - head.Min.Y;
             var ch = Simple3D.Shared.Mirror.MirrorCharacter.FromVrm(model, model.CreateShape());
             var sb = new Scene().Add(ch.Shape).GetBounds()!.Value; var hb = ch.HeadBounds()!.Value;
+            var head = hb.Head;
+            var height = head.Max.Y - head.Min.Y;
             foreach (var leaf in Leaves(ch.Shape).Where(l => l.SkinnedMesh is not null)) Console.WriteLine($"   leaf '{leaf.Name}' targets {leaf.SkinnedMesh!.MorphTargets.Count}");
             Console.WriteLine($"   scene {sb.Min} {sb.Max}; body {hb.Body.Min} {hb.Body.Max}; head {hb.Head.Min} {hb.Head.Max}");
             Console.WriteLine($"== {file}: head y {head.Min.Y:0.000}..{head.Max.Y:0.000} (height {height:0.000}), x {head.Min.X:0.000}..{head.Max.X:0.000}");
@@ -78,23 +79,5 @@ internal static class MirrorFaceReport
         return 0;
     }
 
-    /// <summary>Rest-pose bounds of vertices mostly weighted to the head or its descendants.</summary>
-    internal static (Vector3 Min, Vector3 Max) HeadBounds(GltfModel model)
-    {
-        var skeleton = model.Skeletons[0];
-        var headJoint = model.HumanoidBones["head"];
-        var inHead = new bool[skeleton.Joints.Count];
-        for (var j = 0; j < inHead.Length; j++) inHead[j] = j == headJoint || (skeleton.Joints[j].Parent >= 0 && inHead[skeleton.Joints[j].Parent]);
-        var ys = new List<Vector3>();
-        foreach (var mesh in Leaves(model.CreateShape()).Select(l => l.SkinnedMesh).OfType<SkinnedMesh>().Distinct())
-            for (var v = 0; v < mesh.Mesh.Vertices.Count; v++)
-            {
-                var (joints, weights) = mesh.Influences[v];
-                float w = 0;
-                for (var i = 0; i < 4; i++) if (joints[i] < inHead.Length && inHead[joints[i]]) w += i switch { 0 => weights.X, 1 => weights.Y, 2 => weights.Z, _ => weights.W };
-                if (w > .5f) ys.Add(mesh.Mesh.Vertices[v]);
-            }
-        return (ys.Aggregate(Vector3.Min), ys.Aggregate(Vector3.Max));
-    }
     static IEnumerable<Shape> Leaves(Shape s) => s.Children.Count == 0 ? [s] : s.Children.SelectMany(Leaves);
 }

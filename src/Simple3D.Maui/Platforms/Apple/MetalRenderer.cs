@@ -14,10 +14,12 @@ internal sealed unsafe class MetalRenderer : IDisposable
     private IMTLCommandQueue? _queue;
     private IMTLRenderPipelineState? _scenePipeline, _directPipeline, _skinnedPipeline, _skinnedDirectPipeline, _screenPipeline;
     private IMTLDepthStencilState? _depthState;
+    // Four combinations of filter x address mode, created on first use.
+    private readonly IMTLSamplerState?[] _samplers = new IMTLSamplerState?[4];
     private IMTLTexture? _color, _mask, _depth;
     private int _targetWidth, _targetHeight, _depthWidth, _depthHeight;
-    private readonly GpuResources<(IMTLBuffer Vertices, IMTLBuffer? Deltas), (IMTLTexture Image, IMTLSamplerState Sampler)> _resources = new(
-        mesh => { mesh.Vertices.Dispose(); mesh.Deltas?.Dispose(); }, texture => { texture.Image.Dispose(); texture.Sampler.Dispose(); });
+    private readonly GpuResources<(IMTLBuffer Vertices, IMTLBuffer? Deltas), IMTLTexture> _resources = new(
+        mesh => { mesh.Vertices.Dispose(); mesh.Deltas?.Dispose(); }, texture => texture.Dispose());
     // Created once: reports failed command buffers (MTLCommandBufferError code, description).
     private readonly Action<IMTLCommandBuffer>? _completed;
     // A slot is writable only after its previous command has completed.
@@ -43,18 +45,15 @@ internal sealed unsafe class MetalRenderer : IDisposable
     }
     private static int PaletteBytes(Matrix4x4[] joints) => (joints.Length * sizeof(Matrix4x4) + 255) & ~255;
     internal string Name { get; }
-    internal int GeometryUploads { get; private set; }
-    internal int TextureUploads { get; private set; }
-    internal int DeltaUploads { get; private set; }
-    internal long DeltaUploadBytes { get; private set; }
-    internal int MorphUploads { get; private set; }
-    internal int MorphUploadBytes { get; private set; }
-    internal int PaletteUploads { get; private set; }
-    internal int PaletteUploadBytes { get; private set; }
+    internal GpuUploadCounters Uploads { get; } = new();
+#if DEBUG || NATIVE_RENDER_PROBE
     /// <summary>Always use the offscreen mask/outline composite. For validation that both paths match.</summary>
     internal bool ForceComposite { get; set; }
     /// <summary>Whether the last frame rendered straight to the output (no offscreen targets or fullscreen pass).</summary>
     internal bool LastFrameDirect { get; private set; }
+#else
+    private const bool ForceComposite = false;
+#endif
     /// <summary>Depth lives only in tile memory (Apple GPUs on device); otherwise a private texture.</summary>
     internal bool MemorylessDepth { get; }
     internal MetalRenderer(IMTLDevice device, Action<nint, string>? onError = null)
@@ -104,12 +103,12 @@ internal sealed unsafe class MetalRenderer : IDisposable
     internal void Render(GpuFrame frame, int width, int height, IMTLTexture output, ICAMetalDrawable? drawable = null,
         bool waitForCompletion = false, bool presentWithTransaction = false)
     {
-        GeometryUploads = TextureUploads = PaletteUploads = PaletteUploadBytes = 0;
-        DeltaUploads = MorphUploads = MorphUploadBytes = 0;
-        DeltaUploadBytes = 0;
+        Uploads.Reset();
         _resources.Prepare(frame);
         var direct = !ForceComposite && frame.CanRenderDirect(width, height, (int)output.Width, (int)output.Height);
+#if DEBUG || NATIVE_RENDER_PROBE
         LastFrameDirect = direct;
+#endif
         EnsureDepth(width, height);
         if (!direct) EnsureTargets(width, height);
         using var command = _queue!.CommandBuffer() ?? throw new InvalidOperationException("Metal command buffer unavailable.");
@@ -156,17 +155,18 @@ internal sealed unsafe class MetalRenderer : IDisposable
                         // Metal requires a valid binding even when the shader skips the morph loop.
                         encoder.SetVertexBuffer(mesh.Deltas ?? mesh.Vertices, 0, 3);
                         paletteOffset += PaletteBytes(joints);
-                        PaletteUploads++; PaletteUploadBytes += bytes;
+                        Uploads.CountPalette(bytes);
                     }
                     // Metal copies these small per-draw constants into command-owned storage.
                     var u = GpuUniforms.Create(frame, item, viewProjection);
                     encoder.SetVertexBytes((nint)(&u), (nuint)sizeof(GpuUniforms), 1);
-                    if (item.Geometry.MorphVertexCount > 0) { MorphUploads++; MorphUploadBytes += 80; }
-                    var texture = Texture(GpuResources.TextureOf(item));
-                    if (!ReferenceEquals(texture.Image, boundTexture))
+                    if (item.Geometry.MorphVertexCount > 0) Uploads.CountMorph();
+                    var texture = GpuTextureData.TextureOf(item);
+                    var image = Texture(texture);
+                    if (!ReferenceEquals(image, boundTexture))
                     {
-                        encoder.SetFragmentTexture(texture.Image, 0); encoder.SetFragmentSamplerState(texture.Sampler, 0);
-                        boundTexture = texture.Image;
+                        encoder.SetFragmentTexture(image, 0); encoder.SetFragmentSamplerState(Sampler(texture.Filter, texture.AddressMode), 0);
+                        boundTexture = image;
                     }
                     var cull = item.Shape.Material.DoubleSided ? MTLCullMode.None : MTLCullMode.Back;
                     if (cull != cullState) { encoder.SetCullMode(cull); cullState = cull; }
@@ -226,16 +226,16 @@ internal sealed unsafe class MetalRenderer : IDisposable
                 var bytes = checked(values.Length * sizeof(float));
                 fixed (float* p = values) deltas = _device.CreateBuffer((nint)p, (nuint)bytes, MTLResourceOptions.StorageModeShared)
                     ?? throw new InvalidOperationException("Metal morph allocation failed.");
-                DeltaUploads++; DeltaUploadBytes += bytes;
+                Uploads.CountDeltas(bytes);
             }
             cached = (buffer, deltas);
             _resources.Meshes.Add(geometry, cached);
-            GeometryUploads++;
+            Uploads.CountGeometry();
             return cached;
         }
         catch { buffer.Dispose(); deltas?.Dispose(); throw; }
     }
-    private (IMTLTexture Image, IMTLSamplerState Sampler) Texture(Texture2D texture)
+    private IMTLTexture Texture(Texture2D texture)
     {
         if (_resources.Textures.TryGetValue(texture, out var cached)) return cached;
         using var descriptor = MTLTextureDescriptor.CreateTexture2DDescriptor(MTLPixelFormat.RGBA8Unorm, (nuint)texture.Width, (nuint)texture.Height, false);
@@ -243,18 +243,24 @@ internal sealed unsafe class MetalRenderer : IDisposable
         // ReplaceRegion uploads correctly in both.
         descriptor.Usage = MTLTextureUsage.ShaderRead;
         var image = _device.CreateTexture(descriptor) ?? throw new InvalidOperationException("Metal texture allocation failed.");
-        IMTLSamplerState? sampler = null;
         try
         {
-            var pixels = GpuResources.Rgba8(texture);
+            var pixels = GpuTextureData.Rgba8(texture);
             fixed (byte* p = pixels) image.ReplaceRegion(MTLRegion.Create2D(0, 0, (nuint)texture.Width, (nuint)texture.Height), 0, (nint)p, (nuint)(texture.Width * 4));
-            var filter = texture.Filter == TextureFilter.Nearest ? MTLSamplerMinMagFilter.Nearest : MTLSamplerMinMagFilter.Linear;
-            var address = texture.AddressMode == TextureAddressMode.Repeat ? MTLSamplerAddressMode.Repeat : MTLSamplerAddressMode.ClampToEdge;
-            using var sampling = new MTLSamplerDescriptor { MinFilter = filter, MagFilter = filter, SAddressMode = address, TAddressMode = address };
-            sampler = _device.CreateSamplerState(sampling) ?? throw new InvalidOperationException("Metal sampler unavailable.");
-            cached = (image, sampler); _resources.Textures.Add(texture, cached); TextureUploads++; return cached;
+            _resources.Textures.Add(texture, image);
+            Uploads.CountTexture();
+            return image;
         }
-        catch { image.Dispose(); sampler?.Dispose(); throw; }
+        catch { image.Dispose(); throw; }
+    }
+    private IMTLSamplerState Sampler(TextureFilter filter, TextureAddressMode address)
+    {
+        var index = (filter == TextureFilter.Nearest ? 1 : 0) * 2 + (address == TextureAddressMode.Repeat ? 1 : 0);
+        if (_samplers[index] is { } sampler) return sampler;
+        var minMag = filter == TextureFilter.Nearest ? MTLSamplerMinMagFilter.Nearest : MTLSamplerMinMagFilter.Linear;
+        var mode = address == TextureAddressMode.Repeat ? MTLSamplerAddressMode.Repeat : MTLSamplerAddressMode.ClampToEdge;
+        using var descriptor = new MTLSamplerDescriptor { MinFilter = minMag, MagFilter = minMag, SAddressMode = mode, TAddressMode = mode };
+        return _samplers[index] = _device.CreateSamplerState(descriptor) ?? throw new InvalidOperationException("Metal sampler unavailable.");
     }
     private void EnsureDepth(int width, int height)
     {
@@ -287,6 +293,7 @@ internal sealed unsafe class MetalRenderer : IDisposable
         foreach (var palette in _palettes) palette.Dispose();
         _resources.Clear();
         ReleaseTargets(); _depth?.Dispose(); _depth = null;
+        foreach (var sampler in _samplers) sampler?.Dispose(); Array.Clear(_samplers);
         _depthState?.Dispose(); _scenePipeline?.Dispose(); _directPipeline?.Dispose(); _skinnedPipeline?.Dispose(); _skinnedDirectPipeline?.Dispose(); _screenPipeline?.Dispose(); _queue?.Dispose();
         _depthState = null; _scenePipeline = _directPipeline = _skinnedPipeline = _skinnedDirectPipeline = _screenPipeline = null; _queue = null;
     }

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Changes
+
+- `SceneView.SceneBackgroundColor` rejects a non-opaque color when it is set (the property setter throws `ArgumentException`; bindings ignore the value) instead of failing at paint time, where it looked like a GPU failure.
+- `SceneView.LastHardwareSubmissionMilliseconds` is obsolete; use `LastFrameMilliseconds`, which holds the same value after a hardware frame.
+
+### Fixes
+
+- Metal and OpenGL ES highlight the selected shape with the documented mint tint and gold outline, like software rendering, instead of light blue.
+- Replacing `SceneView.Scene` while a shape is selected now raises `SelectionChanged` with `null`.
+- On Android, a texture or morph-target set larger than the device's OpenGL ES limit skips the frame with a diagnostic instead of disabling hardware rendering.
+
 ## 0.3.0 · 2026-11-07
 
 Native GPU rendering and animated characters. `SceneView` now draws with Metal on iOS and Mac Catalyst and OpenGL ES 3 on Android, falls back to software when needed, and renders skinned glTF/VRM characters with morph targets.

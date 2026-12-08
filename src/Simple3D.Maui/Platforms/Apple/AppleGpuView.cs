@@ -61,7 +61,7 @@ internal sealed class AppleGpuView : MTKView
     }
     // Completion handlers run on a Metal thread.
     private void OnCommandFailed(nint code, string message) =>
-        _owner.Dispatcher.Dispatch(() =>
+        _owner.Dispatcher?.Dispatch(() =>
         {
             if (_released) return;
             // A submit that raced the app moving to the background is not a device failure:
@@ -78,6 +78,7 @@ internal sealed class AppleGpuView : MTKView
         if (_released) return;
         _released = true;
         NSNotificationCenter.DefaultCenter.RemoveObserver(_activeObserver);
+        (_activeObserver as IDisposable)?.Dispose();
         Delegate = null; _drawDelegate.Dispose(); Renderer?.Dispose(); Renderer = null; ReleaseDrawables();
     }
     private sealed class DrawDelegate(AppleGpuView owner) : MTKViewDelegate

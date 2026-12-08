@@ -8,35 +8,12 @@ using Foundation;
 namespace Simple3D.Demo.Mirror;
 
 /// <summary>Plays a video in real time through the pose detector. With a recording, its landmarks replace detection.</summary>
-public sealed class VideoPoseSource(string path, bool loop = false, IReadOnlyList<Simple3D.Shared.Mirror.PoseFrame>? recording = null) : PoseSource, IApplePosePreview
+public sealed class VideoPoseSource(string path, bool loop = false, IReadOnlyList<Simple3D.Shared.Mirror.PoseFrame>? recording = null)
+    : VideoPoseSourceBase(path, loop), IApplePosePreview
 {
-    private readonly SemaphoreSlim lifecycle = new(1, 1);
-    private CancellationTokenSource? cancellation;
-    private bool disposed;
-    public override bool IsMirrored => false;
     public event Action<CGImage>? ImageReady;
 
-    public override async Task StartAsync()
-    {
-        await lifecycle.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            ObjectDisposedException.ThrowIf(disposed, this);
-            if (!Completion.IsCompleted) return;
-            if (!File.Exists(path))
-            {
-                var error = new FileNotFoundException("The pose video could not be found.", path);
-                ReportError(error);
-                throw error;
-            }
-            cancellation?.Dispose();
-            cancellation = new CancellationTokenSource();
-            Completion = Task.Run(() => PlayAsync(cancellation.Token));
-        }
-        finally { lifecycle.Release(); }
-    }
-
-    private async Task PlayAsync(CancellationToken token)
+    protected override async Task PlayAsync(CancellationToken token)
     {
         try
         {
@@ -71,7 +48,7 @@ public sealed class VideoPoseSource(string path, bool loop = false, IReadOnlyLis
                     var lastTimestamp = TimeSpan.Zero;
                     var frameDuration = TimeSpan.FromSeconds(1 / Math.Max(1, track.NominalFrameRate));
                     // AV track transforms use top-left image coordinates; Core Image uses bottom-left.
-                    var transform = ToCoreImageTransform(track.PreferredTransform, track.NaturalSize);
+                    var transform = ToCoreImageTransform(track.PreferredTransform);
                     while (!token.IsCancellationRequested)
                     {
                         using var sample = output.CopyNextSampleBuffer();
@@ -115,39 +92,12 @@ public sealed class VideoPoseSource(string path, bool loop = false, IReadOnlyLis
         }
     }
 
-    private static CGAffineTransform ToCoreImageTransform(CGAffineTransform transform, CGSize size)
+    private static CGAffineTransform ToCoreImageTransform(CGAffineTransform transform)
     {
         // Translation is immaterial because rendering uses the transformed extent.
         return new CGAffineTransform(transform.A, -transform.B, -transform.C, transform.D, 0, 0);
     }
 
-    public override async Task StopAsync()
-    {
-        await lifecycle.WaitAsync().ConfigureAwait(false);
-        try { await StopCoreAsync().ConfigureAwait(false); }
-        finally { lifecycle.Release(); }
-    }
-
-    private async Task StopCoreAsync()
-    {
-        cancellation?.Cancel();
-        try { await Completion.ConfigureAwait(false); }
-        catch { /* Playback failures are exposed by Failed and Completion. */ }
-        cancellation?.Dispose();
-        cancellation = null;
-    }
-
-    public override async ValueTask DisposeAsync()
-    {
-        await lifecycle.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            if (disposed) return;
-            disposed = true;
-            await StopCoreAsync().ConfigureAwait(false);
-            ImageReady = null;
-        }
-        finally { lifecycle.Release(); }
-    }
+    protected override void ReleasePreview() => ImageReady = null;
 }
 #endif

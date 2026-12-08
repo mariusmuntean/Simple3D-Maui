@@ -101,48 +101,73 @@ public sealed class Scene
 
     private void Notify() => Changed?.Invoke(this, EventArgs.Empty);
 
-    internal IEnumerable<(Shape Shape, Matrix4x4 Transform)> Flatten()
+    internal enum FlattenStatus { Ok, NodeBudgetExceeded, TriangleBudgetExceeded }
+
+    internal FlattenStatus FlattenInto(List<(Shape Shape, Matrix4x4 Transform)>? into,
+        Stack<(IReadOnlyList<Shape> Nodes, int Index, Matrix4x4 Parent)> scratch,
+        long triangleBudget, out int visited, out long triangles)
     {
-        if (_shapes.Count == 0) yield break;
-        var visited = 0;
+        into?.Clear();
+        scratch.Clear();
+        visited = 0;
+        triangles = 0;
+        if (_shapes.Count == 0) return FlattenStatus.Ok;
         // Keep one continuation per ancestor instead of allocating recursive
         // iterators for every node. Pending storage is bounded by group depth,
         // even when a group contains a very large number of children.
-        var pending = new Stack<(IReadOnlyList<Shape> Nodes, int Index, Matrix4x4 Parent)>();
-        pending.Push((_shapes, 0, Matrix4x4.Identity));
-        while (pending.TryPop(out var entry))
+        scratch.Push((_shapes, 0, Matrix4x4.Identity));
+        try
         {
-            var shape = entry.Nodes[entry.Index];
-            if (entry.Index + 1 < entry.Nodes.Count)
-                pending.Push((entry.Nodes, entry.Index + 1, entry.Parent));
-            if (++visited > MaximumNodes) throw new ArgumentException("Scene exceeds node visit budget.");
-            var transform = shape.Transform * entry.Parent;
-            if (shape.Mesh.Count > 0) yield return (shape, transform);
-            if (shape.Children.Count > 0) pending.Push((shape.Children, 0, transform));
+            while (scratch.TryPop(out var entry))
+            {
+                var shape = entry.Nodes[entry.Index];
+                if (entry.Index + 1 < entry.Nodes.Count)
+                    scratch.Push((entry.Nodes, entry.Index + 1, entry.Parent));
+                if (++visited > MaximumNodes) { into?.Clear(); return FlattenStatus.NodeBudgetExceeded; }
+                var transform = into is not null ? shape.Transform * entry.Parent : default;
+                if (shape.Mesh.Count > 0)
+                {
+                    triangles += shape.TriangleCount;
+                    if (triangles > triangleBudget) { into?.Clear(); return FlattenStatus.TriangleBudgetExceeded; }
+                    into?.Add((shape, transform));
+                }
+                if (shape.Children.Count > 0) scratch.Push((shape.Children, 0, transform));
+            }
+            return FlattenStatus.Ok;
         }
+        finally { scratch.Clear(); }
+    }
+
+    internal IEnumerable<(Shape Shape, Matrix4x4 Transform)> Flatten()
+    {
+        var nodes = new List<(Shape Shape, Matrix4x4 Transform)>();
+        if (FlattenInto(nodes, new(), long.MaxValue, out _, out _) == FlattenStatus.NodeBudgetExceeded)
+            throw new ArgumentException("Scene exceeds node visit budget.");
+        return nodes;
     }
 
     /// <summary>World axis-aligned bounds of geometry, or null for an empty scene. Labels are excluded. Overflowing transforms or excessive node or triangle visits throw.</summary>
     public Bounds3? GetBounds()
     {
-        var nodes = Flatten().ToArray();
-        long triangleCount = 0;
-        foreach (var (shape, _) in nodes)
-        {
-            triangleCount += shape.TriangleCount;
-            if (triangleCount > DepthRenderer.MaximumTriangles)
-                throw new ArgumentException("Scene exceeds triangle budget.", nameof(Shapes));
-        }
+        var nodes = new List<(Shape Shape, Matrix4x4 Transform)>();
+        var status = FlattenInto(nodes, new(), DepthRenderer.MaximumTriangles, out _, out _);
+        if (status == FlattenStatus.NodeBudgetExceeded) throw new ArgumentException("Scene exceeds node visit budget.");
+        if (status == FlattenStatus.TriangleBudgetExceeded) throw new ArgumentException("Scene exceeds triangle budget.", nameof(Shapes));
         var min = new Vector3(float.PositiveInfinity);
         var max = new Vector3(float.NegativeInfinity);
         var any = false;
-        foreach (var (shape, transform) in nodes)
-            foreach (var triangle in shape.Mesh)
+        for (var i = 0; i < nodes.Count; i++)
+        {
+            var (shape, transform) = nodes[i];
+            var mesh = shape.Mesh;
+            for (var t = 0; t < mesh.Count; t++)
             {
+                var triangle = mesh[t];
                 Include(Vector3.Transform(triangle.A, transform));
                 Include(Vector3.Transform(triangle.B, transform));
                 Include(Vector3.Transform(triangle.C, transform));
             }
+        }
         return any ? new(min, max) : null;
 
         void Include(Vector3 point)
