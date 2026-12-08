@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Numerics;
 using Simple3D.Core;
+using Simple3D.Maui;
 using Simple3D.Shared;
 
 /// <param name="Selected">Shape to outline.</param>
@@ -8,9 +9,6 @@ using Simple3D.Shared;
 /// <param name="OutlineRadius">Selection outline radius in render pixels.</param>
 /// <param name="SkipReadback">Return no pixels: measures rendering alone. A default instance reads back.</param>
 internal readonly record struct GpuProbeOptions(Shape? Selected = null, bool ForceComposite = false, int OutlineRadius = 1, bool SkipReadback = false);
-
-internal readonly record struct GpuUploadCounts(int Geometry, int Textures, int Palettes, int PaletteBytes,
-    int Deltas, long DeltaBytes, int Morphs, int MorphBytes);
 
 // Executes the real native API and readback. Timing includes completion/readback and is
 // intentionally distinct from the interactive view's CPU submission metric.
@@ -44,8 +42,9 @@ internal static class NativeGpuValidation
         var thick = Count(render(scene, camera, new(near, OutlineRadius: 3)), OutlineColor);
         if (thin == 0 || thick <= thin) throw new InvalidOperationException($"Outline radius has no effect ({thin} vs {thick} outline pixels).");
         Console.WriteLine($"GPU_PROBE outline pixels radius1={thin} radius3={thick}");
-        foreach (var sample in DemoScenes.All)
+        foreach (var (_, create) in DemoScenes.All)
         {
+            var sample = create();
             var actual = render(sample.Scene, sample.Camera, default);
             var expected = new DepthRenderer().Render(sample.Scene, sample.Camera, Size, Size, Background).Pixels.ToArray();
             var mismatches = Mismatches(actual, expected);
@@ -225,7 +224,7 @@ internal static class NativeGpuValidation
     private static bool Valid(uint[] pixels) => pixels.Length == Size * Size && pixels[Size / 2 * Size + Size / 2] == 0xFFFF0000 && pixels[0] == Background;
     private static string Describe(uint[] pixels) => pixels.Length == Size * Size
         ? $"center 0x{pixels[Size / 2 * Size + Size / 2]:X8} corner 0x{pixels[0]:X8} ({(Valid(pixels) ? "valid" : "invalid")})" : $"{pixels.Length} pixels";
-    private const uint OutlineColor = 0xFF4CB2FF;
+    private const uint OutlineColor = SelectionPalette.Outline;
     private static int Count(uint[] pixels, uint color) => pixels.Count(p => !Different(p, color));
     /// <summary>Pixels differing by more than 4 in any channel: raster edge rules and lighting rounding differ between renderers.</summary>
     internal static int Mismatches(ReadOnlySpan<uint> actual, ReadOnlySpan<uint> expected)

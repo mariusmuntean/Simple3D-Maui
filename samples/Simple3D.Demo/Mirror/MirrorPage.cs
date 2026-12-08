@@ -167,7 +167,7 @@ public sealed class MirrorPage : ContentPage
             if (choice != _choice) return;
             _model = previous;
             HighlightCharacter();
-            Log($"MIRROR_FAIL character {model.File}: {error.Message}");
+            DemoLog.Write($"MIRROR_FAIL character {model.File}: {error.Message}");
         }
     }
 
@@ -220,7 +220,7 @@ public sealed class MirrorPage : ContentPage
             _clock.Start();
             _switching = false;
             Show(Step.Guide);
-            Log($"MIRROR_START source={(IsRequested ? "video" : "camera")}");
+            DemoLog.Write($"MIRROR_START source={(IsRequested ? "video" : "camera")}");
         }
         catch (Exception error)
         {
@@ -229,7 +229,7 @@ public sealed class MirrorPage : ContentPage
             Stop();
             await _stopping;
             Block($"The camera couldn't start: {error.Message}", settings: false);
-            Log($"MIRROR_FAIL {error.GetType().Name}: {error.Message}");
+            DemoLog.Write($"MIRROR_FAIL {error.GetType().Name}: {error.Message}");
         }
     }
 
@@ -269,7 +269,7 @@ public sealed class MirrorPage : ContentPage
         if (!ReferenceEquals(source, _source)) return;
         Stop();
         Block($"Tracking stopped: {error.Message}", settings: false);
-        Log($"MIRROR_FAIL {error.GetType().Name}: {error.Message}");
+        DemoLog.Write($"MIRROR_FAIL {error.GetType().Name}: {error.Message}");
     }
 
     // Detector thread: keep only the newest frame, so a slow UI never builds a queue of stale poses.
@@ -289,7 +289,7 @@ public sealed class MirrorPage : ContentPage
 
     private void OnTrackingChanged(TrackingState state)
     {
-        Log($"MIRROR_STATE {state} t={Stopwatch.GetElapsedTime(_started).TotalSeconds:0.00}");
+        DemoLog.Write($"MIRROR_STATE {state} t={Stopwatch.GetElapsedTime(_started).TotalSeconds:0.00}");
         switch (state)
         {
             case TrackingState.Tracking:
@@ -323,7 +323,7 @@ public sealed class MirrorPage : ContentPage
         if ((int)seconds == (int)(seconds - delta.TotalSeconds) || seconds < 1) return;
         var line = $"{_frames / seconds:0} poses/s · detect {_detectMilliseconds:0} ms · {_view.ActiveRenderingBackend} {_view.LastFrameMilliseconds:0.0} ms · {_clock.RefreshRate:0} Hz";
         _status.Text = line;
-        if (_step == Step.Live) Log($"MIRROR_STATS t={seconds:0.0} analyzed={_frames} posed={_poses} detect_ms={_detectMilliseconds:0.0} render_ms={_view.LastFrameMilliseconds:0.0} backend={_view.ActiveRenderingBackend}");
+        if (_step == Step.Live) DemoLog.Write($"MIRROR_STATS t={seconds:0.0} analyzed={_frames} posed={_poses} detect_ms={_detectMilliseconds:0.0} render_ms={_view.LastFrameMilliseconds:0.0} backend={_view.ActiveRenderingBackend}");
     }
 
     private void Show(Step step)
@@ -383,10 +383,7 @@ public sealed class MirrorPage : ContentPage
         if (width <= 0 || height <= 0) return;
         var landscape = width > height;
         if (_session is { } session)
-        {
             session.Stage.Frame((float)(width / height));
-            _view.Camera = session.Stage.Camera;
-        }
         var live = _step == Step.Live;
         _previewFrame.WidthRequest = live ? landscape ? 192 : 108 : -1;
         _previewFrame.HeightRequest = live ? landscape ? 108 : 144 : -1;
@@ -636,15 +633,6 @@ public sealed class MirrorPage : ContentPage
             HorizontalOptions = LayoutOptions.Fill, VerticalOptions = top ? LayoutOptions.Start : LayoutOptions.End,
             BackgroundColor = Theme.OverlayStrong, Stroke = Theme.Ember.WithAlpha(.35f), StrokeThickness = 1, StrokeShape = Theme.Rounded(18), Content = row
         };
-    }
-
-    private static void Log(string line)
-    {
-#if ANDROID
-        Android.Util.Log.Info("Simple3D", line);
-#else
-        Console.WriteLine(line);
-#endif
     }
 }
 #endif

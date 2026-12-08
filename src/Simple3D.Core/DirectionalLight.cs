@@ -21,6 +21,6 @@ public sealed class DirectionalLight
         if (color >> 24 != 255) throw new ArgumentOutOfRangeException(nameof(color));
         Validation.UnitInterval(intensity, nameof(intensity));
         Color = color; Intensity = intensity;
-        Rgb = new Vector3((color >> 16) & 255, (color >> 8) & 255, color & 255) / 255;
+        Rgb = Argb.Rgb(color) / 255;
     }
 }

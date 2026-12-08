@@ -51,6 +51,9 @@ class IosSmokeCleanupTests(unittest.TestCase):
                 tool.chmod(0o755)
             app = root / f"samples/Simple3D.Demo/bin/{configuration}/net10.0-ios/iossimulator-arm64/Simple3D.Demo.app"
             app.mkdir(parents=True)
+            # The screenshot checker is the real Python script in CI; here every capture counts as visible.
+            (root / "scripts").mkdir()
+            (root / "scripts/check-gallery-screenshot.py").write_text("import sys\nsys.exit(0)\n")
             log = root / "commands.jsonl"
             env = dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}",
                        SMOKE_LOG=str(log), BUILD_CONFIGURATION=configuration, **settings)

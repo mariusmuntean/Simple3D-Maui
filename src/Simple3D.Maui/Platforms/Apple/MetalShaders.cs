@@ -3,7 +3,7 @@ namespace Simple3D.Maui;
 
 internal static class MetalShaders
 {
-    internal const string Source = """
+    internal const string Source = $$"""
         #include <metal_stdlib>
         using namespace metal;
         struct Vertex { float4 position, normal, uv, color; };
@@ -68,7 +68,7 @@ internal static class MetalShaders
             for(int r=1;r<=min(radius,3);r++)
                 n=max(n,max(max(mask.read(uint2(clamp(p+int2(r,0),int2(0),hi))).r,mask.read(uint2(clamp(p-int2(r,0),int2(0),hi))).r),
                             max(mask.read(uint2(clamp(p+int2(0,r),int2(0),hi))).r,mask.read(uint2(clamp(p-int2(0,r),int2(0),hi))).r)));
-            if(m>0.5)c=mix(c,float3(0.3,0.7,1),0.25); else if(n>0.5)c=float3(0.3,0.7,1);
+            if(m>0.5)c=mix(c,float3({{SelectionPalette.TintRgb}}),{{SelectionPalette.TintWeight}}); else if(n>0.5)c=float3({{SelectionPalette.OutlineRgb}});
             return float4(c,1);
         }
         """;

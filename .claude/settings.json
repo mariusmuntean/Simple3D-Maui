@@ -1,0 +1,13 @@
+{
+  "extraKnownMarketplaces": {
+    "marius-ai-skills": {
+      "source": {
+        "source": "directory",
+        "path": "/Users/marius/Projects/marius-ai-skills"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "delegate-ai-cli@marius-ai-skills": true
+  }
+}

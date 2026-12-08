@@ -31,8 +31,9 @@ internal sealed class GpuGeometry
         VertexCount = checked(shape.TriangleCount * 3);
         var min = new Vector3(float.PositiveInfinity);
         var max = new Vector3(float.NegativeInfinity);
-        foreach (var tri in _triangles)
+        for (var i = 0; i < _triangles.Count; i++)
         {
+            var tri = _triangles[i];
             min = Vector3.Min(min, Vector3.Min(tri.A, Vector3.Min(tri.B, tri.C)));
             max = Vector3.Max(max, Vector3.Max(tri.A, Vector3.Max(tri.B, tri.C)));
         }
@@ -87,7 +88,7 @@ internal sealed class GpuGeometry
     }
     private static void Put(float[] vertices, int offset, Vector4 v)
     { vertices[offset] = v.X; vertices[offset + 1] = v.Y; vertices[offset + 2] = v.Z; vertices[offset + 3] = v.W; }
-    internal static Vector4 Rgba(uint c) => new(((c >> 16) & 255) / 255f, ((c >> 8) & 255) / 255f, (c & 255) / 255f, 1);
+    internal static Vector4 Rgba(uint c) => Argb.Rgba(c);
 }
 
 internal readonly record struct GpuItem(Shape Shape, GpuGeometry Geometry, Matrix4x4 World, Matrix4x4 Normal, Matrix4x4[]? Joints = null, GpuMorphs Morphs = default);
@@ -96,6 +97,7 @@ internal readonly record struct GpuItem(Shape Shape, GpuGeometry Geometry, Matri
 internal struct GpuMorphs
 {
     internal const int MaximumActive = 8;
+    internal const int UniformBytes = 80;
     internal Vector4 Indices0, Indices1, Weights0, Weights1;
     internal int Count;
     internal static GpuMorphs Select(float[]? weights)
@@ -132,9 +134,11 @@ internal sealed class GpuScene
     /// <summary>Cap on vertex, morph and texture bytes plus each skinned item's palette and morph constants.</summary>
     internal long ResourceBudgetBytes { get; init; } = 256L * 1024 * 1024;
     private readonly ConditionalWeakTable<object, GpuGeometry> _geometry = new();
-    // Reused per frame: distinct resources counted against the budget.
+    // Reused per frame: distinct resources counted against the budget and traversal scratch.
     private readonly HashSet<GpuGeometry> _budgetGeometry = new();
     private readonly HashSet<Texture2D> _budgetTextures = new();
+    private readonly List<(Shape Shape, Matrix4x4 Transform)> _nodes = new();
+    private readonly Stack<(IReadOnlyList<Shape> Nodes, int Index, Matrix4x4 Parent)> _scratch = new();
     internal List<GpuItem> Items { get; } = new();
     internal List<ProjectedLabel> Labels { get; } = new();
     internal Matrix4x4 ViewProjection { get; private set; }
@@ -153,39 +157,50 @@ internal sealed class GpuScene
         var (eye, forward, right, up) = _basis = camera.Basis();
         _width = width; _height = height;
         var far = camera.NearPlane * 2;
-        long triangles = 0, resourceBytes = 0;
+        long resourceBytes = 0;
         _budgetGeometry.Clear(); _budgetTextures.Clear();
-        foreach (var (shape, world) in Nodes(scene))
+        try
         {
-            triangles += shape.TriangleCount;
-            if (triangles > DepthRenderer.MaximumTriangles) throw new GpuSceneException("Scene exceeds triangle budget.");
-            object key = (object?)shape.SkinnedMesh ?? (object?)shape.Geometry ?? shape.Mesh;
-            // TryGetValue/Add rather than GetValue(key, _ => ...): no closure per node per frame.
-            if (!_geometry.TryGetValue(key, out var geometry)) _geometry.Add(key, geometry = new GpuGeometry(shape));
-            // Like the software renderer, skip geometry whose transform overflows instead of
-            // failing the whole frame. Bounds corners enclose every transformed vertex.
-            var itemFar = far;
-            var finite = true;
-            var (min, max) = shape.SkinnedMesh is { } skinned && shape.Pose is { } pose
-                ? skinned.PosedBounds(pose) : (geometry.Min, geometry.Max);
-            for (var i = 0; i < 8 && finite; i++)
+            var status = scene.FlattenInto(_nodes, _scratch, DepthRenderer.MaximumTriangles, out _, out _);
+            if (status == Scene.FlattenStatus.NodeBudgetExceeded) throw new GpuSceneException("Scene exceeds node visit budget.");
+            if (status == Scene.FlattenStatus.TriangleBudgetExceeded) throw new GpuSceneException("Scene exceeds triangle budget.");
+            for (var n = 0; n < _nodes.Count; n++)
             {
-                var p = Vector3.Transform(new Vector3((i & 1) == 0 ? min.X : max.X,
-                    (i & 2) == 0 ? min.Y : max.Y, (i & 4) == 0 ? min.Z : max.Z), world);
-                finite = float.IsFinite(p.X) && float.IsFinite(p.Y) && float.IsFinite(p.Z);
-                if (finite) itemFar = Math.Max(itemFar, Vector3.Dot(p - eye, forward) + camera.NearPlane);
+                var (shape, world) = _nodes[n];
+                object key = (object?)shape.SkinnedMesh ?? (object?)shape.Geometry ?? shape.Mesh;
+                // TryGetValue/Add rather than GetValue(key, _ => ...): no closure per node per frame.
+                if (!_geometry.TryGetValue(key, out var geometry)) _geometry.Add(key, geometry = new GpuGeometry(shape));
+                // Like the software renderer, skip geometry whose transform overflows instead of
+                // failing the whole frame. Bounds corners enclose every transformed vertex.
+                var itemFar = far;
+                var finite = true;
+                var (min, max) = shape.SkinnedMesh is { } skinned && shape.Pose is { } pose
+                    ? skinned.PosedBounds(pose) : (geometry.Min, geometry.Max);
+                for (var i = 0; i < 8 && finite; i++)
+                {
+                    var p = Vector3.Transform(new Vector3((i & 1) == 0 ? min.X : max.X,
+                        (i & 2) == 0 ? min.Y : max.Y, (i & 4) == 0 ? min.Z : max.Z), world);
+                    finite = float.IsFinite(p.X) && float.IsFinite(p.Y) && float.IsFinite(p.Z);
+                    if (finite) itemFar = Math.Max(itemFar, Vector3.Dot(p - eye, forward) + camera.NearPlane);
+                }
+                if (!finite || !float.IsFinite(itemFar)) continue;
+                far = itemFar;
+                if (_budgetGeometry.Add(geometry)) resourceBytes += geometry.ByteSize + geometry.MorphResourceBytes;
+                var joints = shape.Pose?.SkinningMatrices;
+                if (joints is not null) resourceBytes += (long)joints.Length * 64;
+                if (geometry.MorphVertexCount > 0) resourceBytes += GpuMorphs.UniformBytes;
+                if (shape.Material.Texture is { } texture && _budgetTextures.Add(texture)) resourceBytes += (long)texture.Width * texture.Height * 4;
+                // Checked here, before any upload, so it is a recoverable scene error like the triangle budget.
+                if (resourceBytes > ResourceBudgetBytes) throw new GpuSceneException($"Scene GPU resources exceed {ResourceBudgetBytes / (1024 * 1024)} MiB.");
+                Items.Add(new(shape, geometry, world, NormalMatrix(world), joints, GpuMorphs.Select((shape.Mesh as PosedGeometry)?.MorphWeights)));
             }
-            if (!finite || !float.IsFinite(itemFar)) continue;
-            far = itemFar;
-            if (_budgetGeometry.Add(geometry)) resourceBytes += geometry.ByteSize + geometry.MorphResourceBytes;
-            var joints = shape.Pose?.SkinningMatrices;
-            if (joints is not null) resourceBytes += (long)joints.Length * 64;
-            if (geometry.MorphVertexCount > 0) resourceBytes += 80;
-            if (shape.Material.Texture is { } texture && _budgetTextures.Add(texture)) resourceBytes += (long)texture.Width * texture.Height * 4;
-            // Checked here, before any upload, so it is a recoverable scene error like the triangle budget.
-            if (resourceBytes > ResourceBudgetBytes) throw new GpuSceneException($"Scene GPU resources exceed {ResourceBudgetBytes / (1024 * 1024)} MiB.");
-            Items.Add(new(shape, geometry, world, NormalMatrix(world), joints, GpuMorphs.Select((shape.Mesh as PosedGeometry)?.MorphWeights)));
         }
+        catch (GpuSceneException)
+        {
+            Clear();
+            throw;
+        }
+        finally { _nodes.Clear(); }
         var view = new Matrix4x4(right.X, up.X, forward.X, 0,
             right.Y, up.Y, forward.Y, 0, right.Z, up.Z, forward.Z, 0,
             -Vector3.Dot(eye, right), -Vector3.Dot(eye, up), -Vector3.Dot(eye, forward), 1);
@@ -207,14 +222,7 @@ internal sealed class GpuScene
         }
         ViewProjection = view * projection;
         ReversedViewProjection = view * reversed;
-        foreach (var label in scene.Labels)
-        {
-            var clip = Vector4.Transform(new Vector4(label.Position, 1), ViewProjection);
-            if (clip.W <= 0 || clip.Z < 0) continue;
-            var p = new Vector2((clip.X / clip.W + 1) * width / 2, (1 - clip.Y / clip.W) * height / 2);
-            if (p.X >= 0 && p.X < width && p.Y >= 0 && p.Y < height)
-                Labels.Add(new(label, p, Vector3.Dot(label.Position - eye, forward)));
-        }
+        LabelProjection.Project(camera, scene.Labels, width, height, Labels);
         _camera = camera;
     }
 
@@ -223,21 +231,7 @@ internal sealed class GpuScene
     {
         Items.Clear(); Labels.Clear(); _camera = null;
         _budgetGeometry.Clear(); _budgetTextures.Clear();
-    }
-
-    // Scene.Flatten enforces the node visit budget with a plain ArgumentException. Surface it as
-    // a scene-content error like the triangle budget, so it never counts as a device failure.
-    private static IEnumerable<(Shape Shape, Matrix4x4 World)> Nodes(Scene scene)
-    {
-        using var nodes = scene.Flatten().GetEnumerator();
-        while (true)
-        {
-            bool next;
-            try { next = nodes.MoveNext(); }
-            catch (ArgumentException error) when (error is not GpuSceneException) { throw new GpuSceneException(error.Message); }
-            if (!next) yield break;
-            yield return nodes.Current;
-        }
+        _nodes.Clear();
     }
 
     // Cofactor matrix: equals det * transpose(inverse) for invertible transforms, scaled by
@@ -280,8 +274,11 @@ internal sealed class GpuScene
         var nearest = float.PositiveInfinity;
         Shape? hit = null;
         foreach (var item in Items)
-            foreach (var triangle in item.Shape.Mesh)
+        {
+            var mesh = item.Shape.Mesh;
+            for (var i = 0; i < mesh.Count; i++)
             {
+                var triangle = mesh[i];
                 var a = Vector3.Transform(triangle.A, item.World);
                 var b = Vector3.Transform(triangle.B, item.World);
                 var c = Vector3.Transform(triangle.C, item.World);
@@ -299,6 +296,7 @@ internal sealed class GpuScene
                 // direction has unit forward component, so distance is camera-space depth.
                 if (distance >= camera.NearPlane && distance < nearest) { nearest = distance; hit = item.Shape; }
             }
+        }
         return hit;
     }
 }

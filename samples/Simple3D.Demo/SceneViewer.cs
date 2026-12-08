@@ -179,14 +179,7 @@ internal sealed class SceneViewer : ContentView
         _animationSeconds = 0;
         sample.Animate(0);
         _view.Scene = sample.Scene;
-        _view.Camera = new Camera(sample.Camera.Distance, sample.Camera.Yaw, sample.Camera.Pitch)
-        {
-            Target = sample.Camera.Target,
-            Projection = sample.Camera.Projection,
-            FieldOfView = sample.Camera.FieldOfView,
-            OrthographicHeight = sample.Camera.OrthographicHeight,
-            NearPlane = sample.Camera.NearPlane
-        };
+        _view.Camera = DemoScenes.CopyCamera(sample.Camera);
         _view.ClearSelection();
         Frame();
         _title.Text = sample.Name;

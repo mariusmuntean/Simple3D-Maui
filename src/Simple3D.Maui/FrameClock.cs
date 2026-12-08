@@ -89,7 +89,12 @@ public sealed class FrameClock : IDisposable
         _link?.Dispose();
         _link = null;
 #elif ANDROID
-        if (_callback is not null) Choreographer.Instance!.RemoveFrameCallback(_callback);
+        if (_callback is not null)
+        {
+            Choreographer.Instance!.RemoveFrameCallback(_callback);
+            // Release the Java peer now rather than at the next GC; nothing reads it after DoFrame's OnFrame call.
+            _callback.Dispose();
+        }
         _callback = null;
 #else
         _timer?.Stop();

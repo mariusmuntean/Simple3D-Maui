@@ -34,7 +34,7 @@ internal sealed class PoseProbePage : ContentPage
         }
         catch (Exception error)
         {
-            Write($"{(CameraRequested ? "CAMERA" : "POSE")}_PROBE_FAIL {error.GetType().Name}: {error.Message.Replace('\n', ' ')}");
+            DemoLog.Write($"{(CameraRequested ? "CAMERA" : "POSE")}_PROBE_FAIL {error.GetType().Name}: {error.Message.Replace('\n', ' ')}");
         }
         finally
         {
@@ -79,7 +79,7 @@ internal sealed class PoseProbePage : ContentPage
                 if (angles.Any(a => !float.IsFinite(a) || MathF.Abs(a) > MathF.PI) || units.Any(u => !(u is >= 0 and <= 1)) || !(face.Brows is >= -1 and <= 1))
                     throw new InvalidDataException("Invalid face measurements.");
             }
-            Write("POSE_FRAME " + PoseRecording.Format(frame));
+            DemoLog.Write("POSE_FRAME " + PoseRecording.Format(frame));
         };
         await source.StartAsync();
         await source.Completion.WaitAsync(TimeSpan.FromMinutes(4));
@@ -91,16 +91,16 @@ internal sealed class PoseProbePage : ContentPage
         faceTimes.Sort();
         static double P95(List<double> sorted) => sorted[(int)Math.Ceiling(sorted.Count * .95) - 1];
         // The detection time includes the face detection time.
-        Write(FormattableString.Invariant($"POSE_PROBE_PASS frames={frames} detected={detected} faces={faces} mean_detect_ms={times.Average():0.###} p95_detect_ms={P95(times):0.###} mean_face_ms={faceTimes.Average():0.###} p95_face_ms={P95(faceTimes):0.###}"));
+        DemoLog.Write(FormattableString.Invariant($"POSE_PROBE_PASS frames={frames} detected={detected} faces={faces} mean_detect_ms={times.Average():0.###} p95_detect_ms={P95(times):0.###} mean_face_ms={faceTimes.Average():0.###} p95_face_ms={P95(faceTimes):0.###}"));
     }
 
     async Task RunCameraAsync()
     {
-        Write("CAMERA_PROBE_REQUEST permission");
+        DemoLog.Write("CAMERA_PROBE_REQUEST permission");
         var permission = await CameraAccess.RequestAsync().WaitAsync(TimeSpan.FromSeconds(25));
         if (permission != CameraAccessStatus.Granted)
         {
-            Write($"CAMERA_PROBE_UNAVAILABLE permission={permission}");
+            DemoLog.Write($"CAMERA_PROBE_UNAVAILABLE permission={permission}");
             return;
         }
         await using var source = new CameraPoseSource();
@@ -113,22 +113,13 @@ internal sealed class PoseProbePage : ContentPage
             await source.StartAsync();
             var frame = await first.Task.WaitAsync(TimeSpan.FromSeconds(15));
             await source.StopAsync();
-            Write($"CAMERA_PROBE_PASS w={frame.ImageWidth} h={frame.ImageHeight} mirrored={source.IsMirrored}");
+            DemoLog.Write($"CAMERA_PROBE_PASS w={frame.ImageWidth} h={frame.ImageHeight} mirrored={source.IsMirrored}");
         }
         catch (Exception error)
         {
             await source.StopAsync();
-            Write($"CAMERA_PROBE_UNAVAILABLE {error.GetType().Name}: {error.Message.Replace('\n', ' ')}");
+            DemoLog.Write($"CAMERA_PROBE_UNAVAILABLE {error.GetType().Name}: {error.Message.Replace('\n', ' ')}");
         }
-    }
-
-    static void Write(string line)
-    {
-#if ANDROID
-        Android.Util.Log.Info("Simple3D", line);
-#else
-        Console.WriteLine(line);
-#endif
     }
 }
 #endif

@@ -40,10 +40,7 @@ internal static class MirrorRender
             started = Stopwatch.GetTimestamp();
             var image = renderer.Render(session.Stage.Scene, session.Stage.Camera, 360, 640, 0xFF0E1A2B);
             render.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
-            using var bitmap = new SKBitmap(new SKImageInfo(image.Width, image.Height, SKColorType.Bgra8888, SKAlphaType.Opaque));
-            System.Runtime.InteropServices.MemoryMarshal.AsBytes(image.Pixels.Span).CopyTo(bitmap.GetPixelSpan());
-            using var png = bitmap.Encode(SKEncodedImageFormat.Png, 90);
-            File.WriteAllBytes(Path.Combine(output, $"frame-{index - 1:0000}.png"), png.ToArray());
+            SavePng(image, Path.Combine(output, $"frame-{index - 1:0000}.png"));
         }
         File.WriteAllLines(Path.Combine(output, "timeline.txt"), timeline);
         Console.WriteLine($"MIRROR_RENDER frames={index} images={render.Count} output={Path.GetFullPath(output)}");
@@ -74,10 +71,7 @@ internal static class MirrorRender
             if (!swapped && t >= 2) { session.SwitchCharacter(next); swapped = true; }
             if (t < 1.95f || t > 3.0f || i % 3 != 0) continue;
             var image = renderer.Render(session.Stage.Scene, session.Stage.Camera, 270, 480, 0xFF0E1A2B);
-            using var bitmap = new SKBitmap(new SKImageInfo(image.Width, image.Height, SKColorType.Bgra8888, SKAlphaType.Opaque));
-            System.Runtime.InteropServices.MemoryMarshal.AsBytes(image.Pixels.Span).CopyTo(bitmap.GetPixelSpan());
-            using var png = bitmap.Encode(SKEncodedImageFormat.Png, 90);
-            File.WriteAllBytes(Path.Combine(output, $"swap-{shot++:00}.png"), png.ToArray());
+            SavePng(image, Path.Combine(output, $"swap-{shot++:00}.png"));
         }
         Console.WriteLine($"MIRROR_SWAP frames={shot} swapping={session.Stage.IsSwapping} output={Path.GetFullPath(output)}");
         return 0;
@@ -93,10 +87,7 @@ internal static class MirrorRender
             stage.Update(shape => express(shape, Intensities(expression)));
         FrameFace(stage, 1);
         var image = new DepthRenderer().Render(stage.Scene, stage.Camera, 480, 480, 0xFF0E1A2B);
-        using var bitmap = new SKBitmap(new SKImageInfo(image.Width, image.Height, SKColorType.Bgra8888, SKAlphaType.Opaque));
-        System.Runtime.InteropServices.MemoryMarshal.AsBytes(image.Pixels.Span).CopyTo(bitmap.GetPixelSpan());
-        using var png = bitmap.Encode(SKEncodedImageFormat.Png, 90);
-        File.WriteAllBytes(output, png.ToArray());
+        SavePng(image, output);
         return 0;
     }
 
@@ -140,13 +131,11 @@ internal static class MirrorRender
             if (character.Express is { } express) stage.Update(shape => express(shape, tiles[i].Expressions));
             FrameFace(stage, 1);
             var image = renderer.Render(stage.Scene, stage.Camera, size, size, 0xFF0E1A2B);
-            using var bitmap = new SKBitmap(new SKImageInfo(image.Width, image.Height, SKColorType.Bgra8888, SKAlphaType.Opaque));
-            System.Runtime.InteropServices.MemoryMarshal.AsBytes(image.Pixels.Span).CopyTo(bitmap.GetPixelSpan());
+            using var bitmap = ToBitmap(image);
             canvas.DrawBitmap(bitmap, i * size, label);
             canvas.DrawText(tiles[i].Label, i * size + size / 2f, 20, SKTextAlign.Center, font, paint);
         }
-        using var png = sheet.Encode(SKEncodedImageFormat.Png, 100);
-        File.WriteAllBytes(output, png.ToArray());
+        SavePng(sheet, output, 100);
         return 0;
     }
 
@@ -207,10 +196,7 @@ internal static class MirrorRender
                     camera.Zoom(MathF.Pow(camera.Distance / (face ? 1.7f : stageDistance * .8f), .15f));
                 }
                 var image = renderer.Render(session.Stage.Scene, session.Stage.Camera, 540, 720, 0xFF0E1A2B);
-                using var bitmap = new SKBitmap(new SKImageInfo(image.Width, image.Height, SKColorType.Bgra8888, SKAlphaType.Opaque));
-                System.Runtime.InteropServices.MemoryMarshal.AsBytes(image.Pixels.Span).CopyTo(bitmap.GetPixelSpan());
-                using var png = bitmap.Encode(SKEncodedImageFormat.Png, 90);
-                File.WriteAllBytes(Path.Combine(output, $"frame-{index:0000}.png"), png.ToArray());
+                SavePng(image, Path.Combine(output, $"frame-{index:0000}.png"));
                 manifest.Add(FormattableString.Invariant($"{index} {fixture} {t:0.000} {model}"));
                 index++;
             }
@@ -218,6 +204,25 @@ internal static class MirrorRender
         File.WriteAllLines(Path.Combine(output, "manifest.txt"), manifest);
         Console.WriteLine($"MIRROR_SHOWCASE frames={index} output={Path.GetFullPath(output)}");
         return 0;
+    }
+
+    private static SKBitmap ToBitmap(RenderFrame image)
+    {
+        var bitmap = new SKBitmap(new SKImageInfo(image.Width, image.Height, SKColorType.Bgra8888, SKAlphaType.Opaque));
+        System.Runtime.InteropServices.MemoryMarshal.AsBytes(image.Pixels.Span).CopyTo(bitmap.GetPixelSpan());
+        return bitmap;
+    }
+
+    private static void SavePng(RenderFrame image, string path, int quality = 90)
+    {
+        using var bitmap = ToBitmap(image);
+        SavePng(bitmap, path, quality);
+    }
+
+    private static void SavePng(SKBitmap bitmap, string path, int quality = 90)
+    {
+        using var png = bitmap.Encode(SKEncodedImageFormat.Png, quality);
+        File.WriteAllBytes(path, png.ToArray());
     }
 
     internal static MirrorCharacter Character(string file)

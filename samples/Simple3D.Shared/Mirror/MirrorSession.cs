@@ -93,5 +93,10 @@ public sealed class MirrorSession
     public void Recalibrate() => _retargeter.ForgetLengths();
 
     /// <summary>Forgets the person and hides the character.</summary>
-    public void Reset() => Tracker.Reset();
+    public void Reset()
+    {
+        _target = _shown = null;
+        _targetExpressions = _shownExpressions = Neutral;
+        Tracker.Reset();
+    }
 }

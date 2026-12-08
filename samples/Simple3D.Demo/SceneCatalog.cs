@@ -40,14 +40,11 @@ internal static class SceneCatalog
         var renderer = new DepthRenderer();
         var background = (uint)Theme.SceneBackground.ToInt();
         var thumbnails = new Dictionary<string, byte[]>();
-        foreach (var sample in DemoScenes.All)
+        foreach (var (_, create) in DemoScenes.All)
         {
+            var sample = create();
             sample.Animate(0);
-            var camera = new Camera(sample.Camera.Distance, sample.Camera.Yaw, sample.Camera.Pitch)
-            {
-                Target = sample.Camera.Target, Projection = sample.Camera.Projection, FieldOfView = sample.Camera.FieldOfView,
-                OrthographicHeight = sample.Camera.OrthographicHeight, NearPlane = sample.Camera.NearPlane
-            };
+            var camera = DemoScenes.CopyCamera(sample.Camera);
             camera.FitToScene(sample.Scene, (float)ThumbnailWidth / ThumbnailHeight, 1.02f);
             var frame = renderer.Render(sample.Scene, camera, ThumbnailWidth * 2, ThumbnailHeight * 2, background);
             using var full = new SKBitmap(new SKImageInfo(frame.Width, frame.Height, SKColorType.Bgra8888, SKAlphaType.Opaque));

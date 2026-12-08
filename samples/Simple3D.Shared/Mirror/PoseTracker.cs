@@ -66,12 +66,7 @@ public sealed class PoseTracker
         if (torso && (State == TrackingState.Tracking || next == TrackingState.Tracking))
         {
             // Reset smoothing on (re)acquisition so the first pose snaps instead of sliding from a stale one.
-            if (State != TrackingState.Tracking)
-            {
-                foreach (var filter in _filters.Concat(_faceFilters)) filter.Reset();
-                Array.Clear(_visible);
-                _smileBaseline = null; _lastFace = null;
-            }
+            if (State != TrackingState.Tracking) ResetSmoothing();
             Smooth(frame);
             updated = true;
         }
@@ -87,10 +82,22 @@ public sealed class PoseTracker
     public void Reset()
     {
         _acquireFrames = 0;
-        foreach (var filter in _filters) filter.Reset();
+        ResetSmoothing();
         if (State == TrackingState.Searching) return;
         State = TrackingState.Searching;
         StateChanged?.Invoke(State);
+    }
+
+    private void ResetSmoothing()
+    {
+        foreach (var filter in _filters) filter.Reset();
+        foreach (var filter in _faceFilters) filter.Reset();
+        Array.Clear(_visible);
+        Array.Clear(_jumps);
+        _smileBaseline = null;
+        _browBaseline = 0;
+        _lastFace = null;
+        Face = null;
     }
 
     /// <summary>Whether enough of a person is in frame to start: a face, or both shoulders plus both hips or both elbows.

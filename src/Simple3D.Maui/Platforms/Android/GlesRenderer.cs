@@ -19,18 +19,15 @@ internal sealed unsafe class GlesRenderer : IDisposable
         mesh => { var (buffer, vao, deltas) = mesh; glDeleteTextures(1, ref deltas); glDeleteVertexArrays(1, ref vao); glDeleteBuffers(1, ref buffer); },
         texture => glDeleteTextures(1, ref texture));
     internal string Name { get; } = "";
-    internal int GeometryUploads { get; private set; }
-    internal int TextureUploads { get; private set; }
-    internal int PaletteUploads { get; private set; }
-    internal int PaletteUploadBytes { get; private set; }
-    internal int DeltaUploads { get; private set; }
-    internal long DeltaUploadBytes { get; private set; }
-    internal int MorphUploads { get; private set; }
-    internal int MorphUploadBytes { get; private set; }
+    internal GpuUploadCounters Uploads { get; } = new();
+#if DEBUG || NATIVE_RENDER_PROBE || SIMPLE3D_GLES_TESTS
     /// <summary>Always use the offscreen mask/outline composite. For validation that both paths match.</summary>
     internal bool ForceComposite { get; set; }
     /// <summary>Whether the last frame rendered straight to the window surface (no offscreen targets or fullscreen pass).</summary>
     internal bool LastFrameDirect { get; private set; }
+#else
+    private const bool ForceComposite = false;
+#endif
     /// <summary>The window surface has a depth buffer (EGL_DEPTH_SIZE), which direct rendering needs.</summary>
     internal bool SupportsDirect { get; }
     internal GlesRenderer()
@@ -74,15 +71,17 @@ internal sealed unsafe class GlesRenderer : IDisposable
     /// <summary>Renders at width x height and presents to the window surface at outputWidth x outputHeight.</summary>
     internal void Render(GpuFrame frame, int width, int height, int outputWidth, int outputHeight)
     {
-        GeometryUploads = TextureUploads = PaletteUploads = PaletteUploadBytes = 0;
-        DeltaUploads = MorphUploads = MorphUploadBytes = 0; DeltaUploadBytes = 0;
+        Uploads.Reset();
+        RequireWithinLimits(frame);
         _resources.Prepare(frame);
         UploadUniforms(frame);
         UploadPalettes(frame);
         // Without a visible selection there is nothing to outline: draw once into the window surface
         // instead of storing color+mask offscreen and reading them back in a fullscreen pass.
         var direct = !ForceComposite && SupportsDirect && frame.CanRenderDirect(width, height, outputWidth, outputHeight);
+#if DEBUG || NATIVE_RENDER_PROBE || SIMPLE3D_GLES_TESTS
         LastFrameDirect = direct;
+#endif
         var bg = GpuGeometry.Rgba(frame.Background);
         var clearColor = stackalloc float[4] { bg.X, bg.Y, bg.Z, 1 };
         var clearDepth = 1f;
@@ -122,7 +121,7 @@ internal sealed unsafe class GlesRenderer : IDisposable
             glBindBufferRange(GL_UNIFORM_BUFFER, 0, _uniform, (nint)index * _uniformStride, sizeof(GpuUniforms));
             if (item.Joints is not null)
                 glBindBufferRange(GL_UNIFORM_BUFFER, 1, _palette, _paletteOffsets[index], GlesShaders.PaletteBytes);
-            var texture = Texture(GpuResources.TextureOf(item));
+            var texture = Texture(GpuTextureData.TextureOf(item));
             if (texture != boundTexture) { glBindTexture(GL_TEXTURE_2D, texture); boundTexture = texture; }
             var cull = item.Shape.Material.DoubleSided ? 0 : 1;
             if (cull != cullState) { if (cull == 0) glDisable(GL_CULL_FACE); else glEnable(GL_CULL_FACE); cullState = cull; }
@@ -147,6 +146,7 @@ internal sealed unsafe class GlesRenderer : IDisposable
         }
         Check();
     }
+#if DEBUG || NATIVE_RENDER_PROBE || SIMPLE3D_GLES_TESTS
     /// <summary>Reads the window surface (the presented output) as packed 0xAARRGGBB rows, top row first.</summary>
     internal uint[] ReadPixels(int width, int height)
     {
@@ -159,6 +159,7 @@ internal sealed unsafe class GlesRenderer : IDisposable
             { var i = ((height - 1 - y) * width + x) * 4; result[y * width + x] = 0xFF000000u | ((uint)rgba[i] << 16) | ((uint)rgba[i + 1] << 8) | rgba[i + 2]; }
         return result;
     }
+#endif
     // Every item's uniforms in one upload per frame, each at an aligned offset bound per draw.
     private void UploadUniforms(GpuFrame frame)
     {
@@ -172,7 +173,7 @@ internal sealed unsafe class GlesRenderer : IDisposable
             for (var i = 0; i < items.Count; i++)
             {
                 *(GpuUniforms*)(data + i * _uniformStride) = GpuUniforms.Create(frame, items[i], viewProjection);
-                if (items[i].Geometry.MorphVertexCount != 0) { MorphUploads++; MorphUploadBytes += 80; }
+                if (items[i].Geometry.MorphVertexCount != 0) Uploads.CountMorph();
             }
             glBindBuffer(GL_UNIFORM_BUFFER, _uniform);
             glBufferData(GL_UNIFORM_BUFFER, size, data, GL_STREAM_DRAW);
@@ -197,7 +198,7 @@ internal sealed unsafe class GlesRenderer : IDisposable
                 if (items[i].Joints is not { } joints) continue;
                 var bytes = joints.Length * sizeof(System.Numerics.Matrix4x4);
                 fixed (System.Numerics.Matrix4x4* source = joints) Buffer.MemoryCopy(source, data + _paletteOffsets[i], bytes, bytes);
-                PaletteUploads++; PaletteUploadBytes += bytes;
+                Uploads.CountPalette(bytes);
             }
             glBindBuffer(GL_UNIFORM_BUFFER, _palette);
             glBufferData(GL_UNIFORM_BUFFER, size, data, GL_STREAM_DRAW);
@@ -209,18 +210,41 @@ internal sealed unsafe class GlesRenderer : IDisposable
         if (_resources.Meshes.TryGetValue(geometry, out var mesh)) return mesh;
         // Checked before allocating, so a rejected mesh leaves no half-built cache entry.
         if (geometry.MorphTextureWidth > _maxTextureSize || geometry.MorphTextureHeight > _maxTextureSize)
-            throw new InvalidOperationException($"Morph deltas exceed this device's OpenGL ES texture limit of {_maxTextureSize}x{_maxTextureSize}.");
-        glGenVertexArrays(1, out var vao); glGenBuffers(1, out var buffer); _resources.Meshes.Add(geometry, (buffer, vao, 0));
-        glBindVertexArray(vao); glBindBuffer(GL_ARRAY_BUFFER, buffer);
-        var vertices = geometry.Expand();
-        fixed (float* p = vertices) glBufferData(GL_ARRAY_BUFFER, vertices.Length * sizeof(float), p, GL_STATIC_DRAW);
-        // Skinning appends joint indices, weights and the unexpanded source vertex index.
-        var attributes = geometry.IsSkinned ? 7u : 4u;
-        for (uint a = 0; a < attributes; a++) { glEnableVertexAttribArray(a); glVertexAttribPointer(a, 4, GL_FLOAT, 0, geometry.VertexStrideFloats * sizeof(float), (nint)(a * 16)); }
-        GeometryUploads++;
-        mesh = (buffer, vao, MorphTexture(geometry));
-        _resources.Meshes[geometry] = mesh;
-        return mesh;
+            throw new GpuSceneException($"Morph deltas exceed this device's OpenGL ES texture limit of {_maxTextureSize}x{_maxTextureSize}.");
+        uint vao = 0, buffer = 0, deltas = 0;
+        try
+        {
+            var vertices = geometry.Expand();
+            glGenVertexArrays(1, out vao); glGenBuffers(1, out buffer);
+            glBindVertexArray(vao); glBindBuffer(GL_ARRAY_BUFFER, buffer);
+            fixed (float* p = vertices) glBufferData(GL_ARRAY_BUFFER, vertices.Length * sizeof(float), p, GL_STATIC_DRAW);
+            // Skinning appends joint indices, weights and the unexpanded source vertex index.
+            var attributes = geometry.IsSkinned ? 7u : 4u;
+            for (uint a = 0; a < attributes; a++) { glEnableVertexAttribArray(a); glVertexAttribPointer(a, 4, GL_FLOAT, 0, geometry.VertexStrideFloats * sizeof(float), (nint)(a * 16)); }
+            Check();
+            deltas = MorphTexture(geometry);
+            mesh = (buffer, vao, deltas);
+            _resources.Meshes.Add(geometry, mesh);
+            Uploads.CountGeometry();
+            return mesh;
+        }
+        catch
+        {
+            glDeleteTextures(1, ref deltas); glDeleteVertexArrays(1, ref vao); glDeleteBuffers(1, ref buffer);
+            throw;
+        }
+    }
+    // Content over the device's texture limit is a scene error, reported before any GL work so no partial frame is drawn.
+    private void RequireWithinLimits(GpuFrame frame)
+    {
+        foreach (var item in frame.Geometry.Items)
+        {
+            var texture = GpuTextureData.TextureOf(item);
+            if (texture.Width > _maxTextureSize || texture.Height > _maxTextureSize)
+                throw new GpuSceneException($"Texture {texture.Width}x{texture.Height} exceeds this device's OpenGL ES limit of {_maxTextureSize}x{_maxTextureSize}.");
+            if (item.Geometry.MorphTextureWidth > _maxTextureSize || item.Geometry.MorphTextureHeight > _maxTextureSize)
+                throw new GpuSceneException($"Morph deltas exceed this device's OpenGL ES texture limit of {_maxTextureSize}x{_maxTextureSize}.");
+        }
     }
     private uint MorphTexture(GpuGeometry geometry)
     {
@@ -235,7 +259,7 @@ internal sealed unsafe class GlesRenderer : IDisposable
             glBindTexture(GL_TEXTURE_2D, texture); Parameters(GL_NEAREST, GL_CLAMP_TO_EDGE);
             fixed (float* p = deltas) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, width, height, 0, GL_RGBA, GL_FLOAT, p);
             Check();
-            DeltaUploads++; DeltaUploadBytes += (long)deltas.Length * sizeof(float);
+            Uploads.CountDeltas((long)deltas.Length * sizeof(float));
             return texture;
         }
         catch { glDeleteTextures(1, ref texture); throw; }
@@ -245,12 +269,20 @@ internal sealed unsafe class GlesRenderer : IDisposable
     {
         if (_resources.Textures.TryGetValue(texture, out var id)) return id;
         if (texture.Width > _maxTextureSize || texture.Height > _maxTextureSize)
-            throw new InvalidOperationException($"Texture {texture.Width}x{texture.Height} exceeds this device's OpenGL ES limit of {_maxTextureSize}x{_maxTextureSize}.");
-        glGenTextures(1, out id); _resources.Textures.Add(texture, id); glBindTexture(GL_TEXTURE_2D, id);
-        Parameters(texture.Filter == TextureFilter.Nearest ? GL_NEAREST : GL_LINEAR, texture.AddressMode == TextureAddressMode.Repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE);
-        fixed (byte* p = GpuResources.Rgba8(texture))
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, texture.Width, texture.Height, 0, GL_RGBA, GL_UNSIGNED_BYTE, p);
-        TextureUploads++; return id;
+            throw new GpuSceneException($"Texture {texture.Width}x{texture.Height} exceeds this device's OpenGL ES limit of {_maxTextureSize}x{_maxTextureSize}.");
+        var rgba = GpuTextureData.Rgba8(texture);
+        glGenTextures(1, out id);
+        try
+        {
+            glBindTexture(GL_TEXTURE_2D, id);
+            Parameters(texture.Filter == TextureFilter.Nearest ? GL_NEAREST : GL_LINEAR, texture.AddressMode == TextureAddressMode.Repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+            fixed (byte* p = rgba) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, texture.Width, texture.Height, 0, GL_RGBA, GL_UNSIGNED_BYTE, p);
+            Check();
+            _resources.Textures.Add(texture, id);
+            Uploads.CountTexture();
+            return id;
+        }
+        catch { glDeleteTextures(1, ref id); throw; }
     }
     // Offscreen targets exist only while a selection is outlined (or a capped render size is upscaled).
     private void EnsureTargets(int width, int height)

@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using Microsoft.Maui.Controls;
 using Microsoft.Maui.Graphics;
 using Simple3D.Core;
@@ -15,8 +14,12 @@ namespace Simple3D.Maui;
 /// <summary>A touch-enabled surface with selectable software and native GPU rendering for small opaque scenes. Mutate its scene and camera on the UI thread.</summary>
 public sealed partial class SceneView : ContentView
 {
-    private bool[] _selectionIds = [];
-    private const int DragPreviewMaximumDimension = 512;
+    private DepthRenderer _renderer = new();
+    private RenderFrame? _frame;
+    private readonly SoftwarePresenter _presenter;
+    private readonly LabelLayout _labels = new();
+    private bool _dirty = true;
+    private bool _subscriptionsActive;
     /// <summary>The scene displayed by this view.</summary>
     public static readonly BindableProperty SceneProperty = BindableProperty.Create(nameof(Scene), typeof(Scene), typeof(SceneView),
         defaultValueCreator: _ => new Scene(), propertyChanged: (bindable, oldValue, newValue) =>
@@ -27,7 +30,8 @@ public sealed partial class SceneView : ContentView
             ((SceneView)bindable).ReplaceCamera((Camera?)oldValue, (Camera?)newValue));
     /// <summary>The opaque clear color, expressed as a MAUI color.</summary>
     public static readonly BindableProperty SceneBackgroundColorProperty = BindableProperty.Create(nameof(SceneBackgroundColor), typeof(Color), typeof(SceneView),
-        Color.FromArgb("#F4F6FA"), propertyChanged: (bindable, _, _) => ((SceneView)bindable).Refresh());
+        Color.FromArgb("#F4F6FA"), validateValue: (_, value) => value is Color { Alpha: >= 1 },
+        propertyChanged: (bindable, _, _) => ((SceneView)bindable).Refresh());
     /// <summary>Whether the view installs orbit, zoom and picking gestures. Application gestures are preserved.</summary>
     public static readonly BindableProperty IsInteractiveProperty = BindableProperty.Create(nameof(IsInteractive), typeof(bool), typeof(SceneView),
         true, propertyChanged: (bindable, _, _) => ((SceneView)bindable).UpdateInteraction());
@@ -36,7 +40,7 @@ public sealed partial class SceneView : ContentView
         true, propertyChanged: (bindable, _, _) =>
         {
             var view = (SceneView)bindable;
-            view._bitmapVersion = -1;
+            view._presenter.InvalidateBitmap();
             view.InvalidateSurface();
         });
     /// <summary>Maximum physical width or height used for native painting.</summary>
@@ -44,32 +48,11 @@ public sealed partial class SceneView : ContentView
         DepthRenderer.MaximumDimension, validateValue: (_, value) => value is int size && size >= 1 && size <= DepthRenderer.MaximumDimension,
         propertyChanged: (bindable, _, _) => ((SceneView)bindable).Refresh());
 
-    private DepthRenderer _renderer = new();
-    private RenderFrame? _frame;
-    private RenderTarget? _paintTarget;
-    private RenderTarget? _paintBitmapTarget;
-    private SKBitmap? _paintBitmap;
-    private Shape? _bitmapSelection;
-    private long _paintVersion;
-    private long _bitmapVersion;
-    private int _paintSurfaceWidth, _paintSurfaceHeight;
-    private int _paintRequestedWidth, _paintRequestedHeight;
-    private (long Nodes, long Triangles) _fallbackGeometry;
-    private float _fallbackDistance, _fallbackOrthographicHeight, _fallbackFieldOfView;
-    private CameraProjection _fallbackProjection;
-    private long _lastPaintTimestamp;
-    private long _lastFailedProbeTimestamp;
-    private long _failedProbeSamples;
-    private bool _dirty = true;
-    private bool _paintTargetDirty = true;
-    private bool _subscriptionsActive;
-    private bool _wasConnected;
     private bool _panActive;
     private bool _pinchActive;
     private double _lastPanX, _lastPanY;
     private double _lastMacPinchScale = 1;
     private readonly List<IGestureRecognizer> _interactionGestures = new();
-    private readonly List<PaintedLabel> _paintLabels = new();
 #if MACCATALYST
     private UIView? _macGestureView;
     private UIPanGestureRecognizer? _macPanRecognizer;
@@ -84,6 +67,7 @@ public sealed partial class SceneView : ContentView
     /// <summary>Creates a view and installs orbit, pinch and picking gestures.</summary>
     public SceneView()
     {
+        _presenter = new SoftwarePresenter(this);
         InitializeSurfaces();
         SetSubscriptions(true);
 #if !MACCATALYST
@@ -126,7 +110,12 @@ public sealed partial class SceneView : ContentView
     public Color SceneBackgroundColor
     {
         get => (Color)GetValue(SceneBackgroundColorProperty);
-        set => SetValue(SceneBackgroundColorProperty, value ?? throw new ArgumentNullException(nameof(value)));
+        set
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            if (value.Alpha < 1) throw new ArgumentException("Scene background must be opaque.", nameof(value));
+            SetValue(SceneBackgroundColorProperty, value);
+        }
     }
     /// <summary>Enable orbit, zoom and tap selection. Set false for a display only scene. Application gestures are preserved.</summary>
     public bool IsInteractive
@@ -209,7 +198,7 @@ public sealed partial class SceneView : ContentView
     public void Refresh()
     {
         _dirty = true;
-        _paintTargetDirty = true;
+        _presenter.InvalidateTarget();
         InvalidateSurface();
     }
 
@@ -249,14 +238,11 @@ public sealed partial class SceneView : ContentView
         {
             // Geometric picking is CPU-only: a failure here is a scene problem, not a device failure.
             var size = PickSize(viewWidth, viewHeight);
-            return TryUpdateGpuScene(size.Width, size.Height) ? _gpuScene.Pick(x / viewWidth * size.Width, y / viewHeight * size.Height) : null;
+            return PickHardware(x / viewWidth * size.Width, y / viewHeight * size.Height, size.Width, size.Height);
         }
         if (RenderingMode == RenderingMode.Hardware && Handler is not null) return null;
-        if (_paintTarget is not null)
-        {
-            if (_paintTargetDirty) CapturePaintTarget(_paintSurfaceWidth, _paintSurfaceHeight);
-            return _paintTarget.Pick((int)(x * _paintTarget.Width / viewWidth), (int)(y * _paintTarget.Height / viewHeight));
-        }
+        if (_presenter.PickTarget() is { } target)
+            return target.Pick((int)(x * target.Width / viewWidth), (int)(y * target.Height / viewHeight));
         if (_frame is null) return null;
         if (_dirty) CaptureFrame(_frame.Width, _frame.Height);
         return _frame.Pick((int)(x * _frame.Width / viewWidth), (int)(y * _frame.Height / viewHeight));
@@ -268,31 +254,21 @@ public sealed partial class SceneView : ContentView
         return (Math.Max(1, (int)Math.Round(width * scale)), Math.Max(1, (int)Math.Round(height * scale)));
     }
 
-    private uint BackgroundPixel()
+    internal uint BackgroundPixel()
     {
         var c = SceneBackgroundColor;
-        if (c.Alpha < 1) throw new ArgumentException("Scene background must be opaque.", nameof(SceneBackgroundColor));
-        return 0xFF000000u | ((uint)Math.Round(c.Red * 255) << 16) |
-            ((uint)Math.Round(c.Green * 255) << 8) | (uint)Math.Round(c.Blue * 255);
+        return Argb.Pack((byte)Math.Round(c.Red * 255), (byte)Math.Round(c.Green * 255), (byte)Math.Round(c.Blue * 255));
     }
+
+    // SoftwarePresenter reads these per paint; they stay in sync with SceneView state.
+    internal DepthRenderer Renderer => _renderer;
+    internal bool DragPreview => _panActive || _pinchActive;
 
     /// <summary>Attaches notifications when the native handler connects and releases them on disconnect.</summary>
     protected override void OnHandlerChanged()
     {
 #if MACCATALYST
-        if (_macPanRecognizer is not null)
-        {
-            _macGestureView?.RemoveGestureRecognizer(_macPanRecognizer);
-            _macPanRecognizer.Dispose();
-            _macPanRecognizer = null;
-        }
-        if (_macPinchRecognizer is not null)
-        {
-            _macGestureView?.RemoveGestureRecognizer(_macPinchRecognizer);
-            _macPinchRecognizer.Dispose();
-            _macPinchRecognizer = null;
-            _macGestureView = null;
-        }
+        ReleaseMacGestures();
 #endif
         base.OnHandlerChanged();
         if (Handler is null)
@@ -301,11 +277,10 @@ public sealed partial class SceneView : ContentView
             ReleaseHardware();
             SetBackend(RenderingBackend.None, "Native surface disconnected.");
             ReleaseRenderResources();
-            if (_wasConnected) SetSubscriptions(false);
+            SetSubscriptions(false);
         }
         else
         {
-            _wasConnected = true;
             ConfigureRendering();
             SetSubscriptions(true);
             Refresh();
@@ -334,6 +309,19 @@ public sealed partial class SceneView : ContentView
     }
 
 #if MACCATALYST
+    private void ReleaseMacGestures()
+    {
+        foreach (var recognizer in new UIGestureRecognizer?[] { _macPanRecognizer, _macPinchRecognizer })
+        {
+            if (recognizer is null) continue;
+            _macGestureView?.RemoveGestureRecognizer(recognizer);
+            recognizer.Dispose();
+        }
+        _macPanRecognizer = null;
+        _macPinchRecognizer = null;
+        _macGestureView = null;
+    }
+
     private static GestureStatus MacGestureStatus(UIGestureRecognizerState state) => state switch
     {
         UIGestureRecognizerState.Began => GestureStatus.Started,
@@ -357,10 +345,10 @@ public sealed partial class SceneView : ContentView
             if (previous is not null) previous.Changed -= SourceChanged;
             if (current is not null) current.Changed += SourceChanged;
         }
+        var hadSelection = SelectedShape is not null;
         SelectedShape = null;
-        _paintRequestedWidth = _paintRequestedHeight = 0;
-        _lastFailedProbeTimestamp = 0;
-        Refresh();
+        SourceReplaced();
+        if (hadSelection) SelectionChanged?.Invoke(this, null);
     }
     private void ReplaceCamera(Camera? previous, Camera? current)
     {
@@ -369,15 +357,18 @@ public sealed partial class SceneView : ContentView
             if (previous is not null) previous.Changed -= SourceChanged;
             if (current is not null) current.Changed += SourceChanged;
         }
-        _paintRequestedWidth = _paintRequestedHeight = 0;
-        _lastFailedProbeTimestamp = 0;
+        SourceReplaced();
+    }
+    private void SourceReplaced()
+    {
+        _presenter.Reset();
         Refresh();
     }
     private void SourceChanged(object? sender, EventArgs args)
     {
-        if (ReferenceEquals(sender, Scene) && SelectedShape is not null)
+        var previous = SelectedShape;
+        if (ReferenceEquals(sender, Scene) && previous is not null)
         {
-            var previous = SelectedShape;
             if (args is ShapeReplacementEventArgs replacement)
             {
                 var remaining = Scene.MaximumNodes;
@@ -392,14 +383,9 @@ public sealed partial class SceneView : ContentView
                     if (MapSelection(root, root, previous, ref remaining).Found) { present = true; break; }
                 if (!present) SelectedShape = null;
             }
-            if (!ReferenceEquals(previous, SelectedShape))
-            {
-                Refresh();
-                SelectionChanged?.Invoke(this, SelectedShape);
-                return;
-            }
         }
         Refresh();
+        if (!ReferenceEquals(previous, SelectedShape)) SelectionChanged?.Invoke(this, SelectedShape);
     }
 
     private static (bool Found, Shape? Shape) MapSelection(Shape oldShape, Shape? newShape, Shape selected, ref int remaining)
@@ -440,215 +426,33 @@ public sealed partial class SceneView : ContentView
         return (Math.Max(1, (int)Math.Round(width * scale)), Math.Max(1, (int)Math.Round(height * scale)));
     }
 
-    internal RenderTarget CapturePaintTarget(int surfaceWidth, int surfaceHeight)
-    {
-        _paintSurfaceWidth = surfaceWidth;
-        _paintSurfaceHeight = surfaceHeight;
-        var (width, height) = RenderSize(surfaceWidth, surfaceHeight,
-            (_panActive || _pinchActive) ? Math.Min(DragPreviewMaximumDimension, MaximumRenderDimension) : MaximumRenderDimension);
-        var requestedWidth = width;
-        var requestedHeight = height;
-        if (_paintTarget is not null && !_paintTargetDirty &&
-            _paintRequestedWidth == width && _paintRequestedHeight == height) return _paintTarget;
-        var retryAfterIdle = _paintTargetDirty && _lastPaintTimestamp != 0 &&
-            Stopwatch.GetElapsedTime(_lastPaintTimestamp) >= TimeSpan.FromMilliseconds(500);
-        var probeCooldown = _paintTarget is not null && _lastFailedProbeTimestamp != 0 &&
-            Stopwatch.GetElapsedTime(_lastFailedProbeTimestamp) < TimeSpan.FromSeconds(2) &&
-            _paintTarget.RasterSamples >= _failedProbeSamples * .5;
-        if (_paintTarget is not null && _paintRequestedWidth == width && _paintRequestedHeight == height &&
-            (_paintTarget.Width < width || _paintTarget.Height < height) &&
-            Camera.Projection == _fallbackProjection &&
-            Camera.Distance < _fallbackDistance * 1.25f &&
-            Camera.OrthographicHeight < _fallbackOrthographicHeight * 1.25f &&
-            Camera.FieldOfView < _fallbackFieldOfView * 1.15f &&
-            SceneGeometry(Scene) == _fallbackGeometry && (!retryAfterIdle || probeCooldown) &&
-            (probeCooldown || EstimatedFullResolutionWork(_paintTarget, width, height) >= DepthRenderer.MaximumRasterSamples * .75))
-        {
-            width = _paintTarget.Width;
-            height = _paintTarget.Height;
-        }
-        var attemptedRequestedSize = width == requestedWidth && height == requestedHeight;
-        var previousTarget = _paintTarget;
-        while (true)
-        {
-            if (_paintTarget is null || _paintTarget.Width != width || _paintTarget.Height != height)
-            {
-                _paintTarget = new RenderTarget(width, height);
-                _paintTargetDirty = true;
-            }
-            if (!_paintTargetDirty) return _paintTarget;
-            try
-            {
-                _renderer.RenderInto(Scene, Camera, _paintTarget, BackgroundPixel());
-                _paintTargetDirty = false;
-                _paintRequestedWidth = requestedWidth;
-                _paintRequestedHeight = requestedHeight;
-                if (attemptedRequestedSize && (width < requestedWidth || height < requestedHeight))
-                {
-                    _fallbackDistance = Camera.Distance;
-                    _fallbackOrthographicHeight = Camera.OrthographicHeight;
-                    _fallbackFieldOfView = Camera.FieldOfView;
-                    _fallbackProjection = Camera.Projection;
-                    _fallbackGeometry = SceneGeometry(Scene);
-                }
-                else if (width == requestedWidth && height == requestedHeight)
-                    _lastFailedProbeTimestamp = 0;
-                _lastPaintTimestamp = Stopwatch.GetTimestamp();
-                _paintVersion++;
-                return _paintTarget;
-            }
-            catch (RasterBudgetExceededException) when (width > 1 || height > 1)
-            {
-                if (attemptedRequestedSize && width == requestedWidth && height == requestedHeight &&
-                    previousTarget is not null &&
-                    (previousTarget.Width < requestedWidth || previousTarget.Height < requestedHeight))
-                {
-                    _lastFailedProbeTimestamp = Stopwatch.GetTimestamp();
-                    _failedProbeSamples = previousTarget.RasterSamples;
-                }
-                width = Math.Max(1, width / 2);
-                height = Math.Max(1, height / 2);
-            }
-        }
-    }
-
-    private static double EstimatedFullResolutionWork(RenderTarget target, int requestedWidth, int requestedHeight) =>
-        target.RasterSamples * ((double)requestedWidth / target.Width) * ((double)requestedHeight / target.Height);
+    internal RenderTarget CapturePaintTarget(int surfaceWidth, int surfaceHeight) =>
+        _presenter.CapturePaintTarget(surfaceWidth, surfaceHeight);
 
     internal static (long Nodes, long Triangles) SceneGeometry(Scene scene)
     {
-        long nodes = 0, triangles = 0;
-        foreach (var shape in scene.Shapes) Visit(shape);
+        if (scene.FlattenInto(null, new(), long.MaxValue, out var nodes, out var triangles) == Scene.FlattenStatus.NodeBudgetExceeded)
+            throw new ArgumentException("Scene exceeds node visit budget.", nameof(scene));
         return (nodes, triangles);
-
-        void Visit(Shape shape)
-        {
-            if (++nodes > Scene.MaximumNodes)
-                throw new ArgumentException("Scene exceeds node visit budget.", nameof(scene));
-            triangles += shape.TriangleCount;
-            foreach (var child in shape.Children) Visit(child);
-        }
     }
 
     internal static float LabelFontSize(int surfaceWidth, double layoutWidth) =>
-        layoutWidth > 0 ? 14f * (float)(surfaceWidth / layoutWidth) : 14f;
+        LabelLayout.FontSize(surfaceWidth, layoutWidth);
 
-    internal SKBitmap PaintBitmap(RenderTarget target)
-    {
-        var selected = SelectedShape;
-        if (_paintBitmap is null || _paintBitmap.Width != target.Width || _paintBitmap.Height != target.Height)
-        {
-            ReleasePaintBitmap();
-            _paintBitmap = new SKBitmap(new SKImageInfo(target.Width, target.Height, SKColorType.Bgra8888, SKAlphaType.Opaque));
-        }
-        if (!ReferenceEquals(_paintBitmapTarget, target) || _bitmapVersion != _paintVersion ||
-            !ReferenceEquals(_bitmapSelection, selected))
-        {
-            MemoryMarshal.AsBytes(target.Pixels.Span).CopyTo(_paintBitmap.GetPixelSpan());
-            if (IsAntialiasEnabled)
-                SmoothDiagonalEdges(target.Pixels.Span, MemoryMarshal.Cast<byte, uint>(_paintBitmap.GetPixelSpan()), target.Width, target.Height);
-            if (selected is not null)
-            {
-                var pixels = MemoryMarshal.Cast<byte, uint>(_paintBitmap.GetPixelSpan());
-                var ids = target.VisibleIds;
-                var shapes = target.VisibleShapes;
-                if (_selectionIds.Length < shapes.Length) _selectionIds = new bool[shapes.Length];
-                for (var i = 0; i < shapes.Length; i++) _selectionIds[i] = ReferenceEquals(shapes[i], selected);
-                var width = target.Width;
-                var height = target.Height;
-                for (var y = 0; y < height; y++)
-                    for (var x = 0; x < width; x++)
-                    {
-                        var index = y * width + x;
-                        if (index < ids.Length && ids[index] >= 0 && _selectionIds[ids[index]])
-                        {
-                            if (x < 2 || x + 2 >= width || y < 2 || y + 2 >= height ||
-                                ids[index - 2] < 0 || !_selectionIds[ids[index - 2]] ||
-                                ids[index + 2] < 0 || !_selectionIds[ids[index + 2]] ||
-                                ids[index - 2 * width] < 0 || !_selectionIds[ids[index - 2 * width]] ||
-                                ids[index + 2 * width] < 0 || !_selectionIds[ids[index + 2 * width]])
-                            {
-                                pixels[index] = 0xFFFFD27Au;
-                                continue;
-                            }
-                            var pixel = pixels[index];
-                            // A mint tint preserves the underlying light and never changes scene materials.
-                            var red = (((pixel >> 16) & 255) * 2 + 142) / 3;
-                            var green = (((pixel >> 8) & 255) * 2 + 225) / 3;
-                            var blue = ((pixel & 255) * 2 + 205) / 3;
-                            pixels[index] = 0xFF000000u | (red << 16) | (green << 8) | blue;
-                        }
-                    }
-            }
-            _bitmapSelection = selected;
-            _paintBitmap.NotifyPixelsChanged();
-            _paintBitmapTarget = target;
-            _bitmapVersion = _paintVersion;
-        }
-        return _paintBitmap;
-    }
+    internal SKBitmap PaintBitmap(RenderTarget target) => _presenter.PaintBitmap(target);
 
-    internal static void SmoothDiagonalEdges(ReadOnlySpan<uint> source, Span<uint> destination, int width, int height)
-    {
-        for (var y = 1; y < height - 1; y++)
-            for (var x = 1; x < width - 1; x++)
-            {
-                var index = y * width + x;
-                var center = source[index];
-                var north = source[index - width];
-                var south = source[index + width];
-                var west = source[index - 1];
-                var east = source[index + 1];
-                if ((north == center && south == center) || (west == center && east == center)) continue;
-                var c = Luma(center);
-                var n = Luma(north);
-                var s = Luma(south);
-                var w = Luma(west);
-                var e = Luma(east);
-                var range = Math.Max(c, Math.Max(Math.Max(n, s), Math.Max(w, e))) -
-                    Math.Min(c, Math.Min(Math.Min(n, s), Math.Min(w, e)));
-                if (range < 24) continue;
-                var threshold = Math.Max(24, range / 4);
-                var northEdge = Math.Abs(n - c) >= threshold;
-                var southEdge = Math.Abs(s - c) >= threshold;
-                var westEdge = Math.Abs(w - c) >= threshold;
-                var eastEdge = Math.Abs(e - c) >= threshold;
-                // Two perpendicular transitions describe a staircase corner, unlike a straight edge or thin line.
-                if (northEdge == southEdge || westEdge == eastEdge) continue;
-                var a = northEdge ? north : south;
-                var b = westEdge ? west : east;
-                var redBlue = (((center & 0x00FF00FFu) * 6 + (a & 0x00FF00FFu) + (b & 0x00FF00FFu)) >> 3) & 0x00FF00FFu;
-                var green = (((center & 0x0000FF00u) * 6 + (a & 0x0000FF00u) + (b & 0x0000FF00u)) >> 3) & 0x0000FF00u;
-                destination[index] = 0xFF000000u | redBlue | green;
-            }
+    internal static void SmoothDiagonalEdges(ReadOnlySpan<uint> source, Span<uint> destination, int width, int height) =>
+        SoftwarePresenter.SmoothDiagonalEdges(source, destination, width, height);
 
-        static int Luma(uint pixel) => (int)((((pixel >> 16) & 255) * 54 + ((pixel >> 8) & 255) * 183 + (pixel & 255) * 19) >> 8);
-    }
-
-    internal void ReleasePaintBitmap()
-    {
-        _paintBitmap?.Dispose();
-        _paintBitmap = null;
-        _paintBitmapTarget = null;
-        _bitmapSelection = null;
-        _bitmapVersion = 0;
-    }
+    internal void ReleasePaintBitmap() => _presenter.ReleasePaintBitmap();
 
     internal void ReleaseRenderResources()
     {
-        ReleasePaintBitmap();
+        _presenter.Release();
         _frame = null;
-        _paintTarget = null;
-        _paintLabels.Clear();
-        _selectionIds = [];
+        _labels.Clear();
         _renderer = new DepthRenderer();
         _dirty = true;
-        _paintTargetDirty = true;
-        _paintSurfaceWidth = _paintSurfaceHeight = 0;
-        _paintRequestedWidth = _paintRequestedHeight = 0;
-        _lastPaintTimestamp = 0;
-        _lastFailedProbeTimestamp = 0;
-        _failedProbeSamples = 0;
     }
 
     internal static void DrawSceneBitmap(SKCanvas canvas, SKBitmap bitmap, int width, int height)
@@ -660,63 +464,9 @@ public sealed partial class SceneView : ContentView
         canvas.DrawRect(new SKRect(0, 0, width, height), paint);
     }
 
-    internal readonly record struct PaintedLabel(string Text, SKPoint Position, SKRect Bounds, uint Color);
-
     internal IReadOnlyList<PaintedLabel> LayoutLabels(IReadOnlyList<ProjectedLabel> labels, SKFont font,
-        int width, int height, int renderWidth, int renderHeight)
-    {
-        _paintLabels.Clear();
-        var margin = font.Size * .25f;
-        if (width <= margin * 2 || height <= margin * 2) return _paintLabels;
-        foreach (var label in labels)
-        {
-            var text = FitLabelText(label.Label.Text, font, width - margin * 2);
-            font.MeasureText(text, out var bounds);
-            if (bounds.IsEmpty || bounds.Height > height - margin * 2) continue;
-            var x = Math.Clamp(label.Position.X * width / renderWidth, margin - bounds.Left, width - margin - bounds.Right);
-            var y = Math.Clamp(label.Position.Y * height / renderHeight, margin - bounds.Top, height - margin - bounds.Bottom);
-            var rowHeight = bounds.Height + margin;
-            // Search at most eight rows in either direction; dense labels must not stall a frame.
-            var rows = Math.Min(17, (int)(height / rowHeight) * 2 + 1);
-            for (var row = 0; row < rows; row++)
-            {
-                var rowY = y + ((row + 1) / 2) * rowHeight * (row % 2 == 0 ? -1 : 1);
-                var candidate = bounds;
-                candidate.Offset(x, rowY);
-                if (candidate.Top < margin || candidate.Bottom > height - margin) continue;
-                var padded = candidate;
-                padded.Inflate(margin, margin);
-                var overlaps = false;
-                foreach (var existing in _paintLabels)
-                    if (padded.IntersectsWith(existing.Bounds)) { overlaps = true; break; }
-                if (overlaps) continue;
-                _paintLabels.Add(new(text, new(x, rowY), candidate, label.Label.Color));
-                break;
-            }
-        }
-        return _paintLabels;
-    }
-
-    private static string FitLabelText(string text, SKFont font, float width)
-    {
-        font.MeasureText(text, out var bounds);
-        if (bounds.Width <= width) return text;
-        const string ellipsis = "…";
-        font.MeasureText(ellipsis, out bounds);
-        if (bounds.Width > width) return "";
-        var elements = System.Globalization.StringInfo.ParseCombiningCharacters(text);
-        var low = 0;
-        var high = elements.Length;
-        while (low < high)
-        {
-            var middle = (low + high + 1) / 2;
-            var end = middle == elements.Length ? text.Length : elements[middle];
-            font.MeasureText(text[..end] + ellipsis, out bounds);
-            if (bounds.Width <= width) low = middle;
-            else high = middle - 1;
-        }
-        return text[..(low == elements.Length ? text.Length : elements[low])] + ellipsis;
-    }
+        int width, int height, int renderWidth, int renderHeight) =>
+        _labels.Layout(labels, font, width, height, renderWidth, renderHeight);
 
     private void Paint(object? sender, SKPaintSurfaceEventArgs args)
     {

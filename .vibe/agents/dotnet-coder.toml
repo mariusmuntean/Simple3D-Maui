@@ -1,0 +1,17 @@
+display_name = "Dotnet Coder"
+description = "Edits files and may run only dotnet build/test and read-only git; everything else needing approval is denied."
+safety = "destructive"
+
+enable_connectors = false
+enable_background_processes = false
+enable_subagents = false
+
+[tools.write_file]
+permission = "always"
+
+[tools.edit]
+permission = "always"
+
+[tools.bash]
+permission = "ask"
+allowlist = ["cd", "echo", "git diff", "git log", "git status", "dotnet build", "dotnet test", "dotnet restore", "~/.dotnet/dotnet build", "~/.dotnet/dotnet test", "~/.dotnet/dotnet restore", "tail", "head", "grep", "cat", "ls", "rg"]
