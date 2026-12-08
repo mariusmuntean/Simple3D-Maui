@@ -73,6 +73,9 @@ jobs:
         if: matrix.tfm == 'net10.0-ios'
       - name: Launch gallery in iOS Simulator
         if: matrix.tfm == 'net10.0-ios'
+        # The interpreter that received Pillow above; python3 is a different one on macOS runners.
+        env:
+          PYTHON: python
         run: bash scripts/ios-simulator-smoke.sh
       - name: Validate native Metal rendering and completed performance
         if: matrix.tfm == 'net10.0-ios'
