@@ -59,7 +59,6 @@ public sealed record MirrorCharacter(Shape Shape, Skeleton Skeleton, IReadOnlyDi
         distances.Sort();
         // The core, not the widest part (bellies, sleeves): limbs may graze the outside, but must not cross the middle.
         return distances[(int)(distances.Count * .6f)];
-        static IEnumerable<Shape> Leaves(Shape s) => s.Children.Count == 0 ? [s] : s.Children.SelectMany(Leaves);
     }
 
     /// <summary>Which expressions the tracked face drives.</summary>
@@ -84,8 +83,9 @@ public sealed record MirrorCharacter(Shape Shape, Skeleton Skeleton, IReadOnlyDi
                 headMin = Vector3.Min(headMin, p); headMax = Vector3.Max(headMax, p);
             }
         return headMin.X > headMax.X ? null : ((headMin, headMax), (bodyMin, bodyMax));
-        static IEnumerable<Shape> Leaves(Shape s) => s.Children.Count == 0 ? [s] : s.Children.SelectMany(Leaves);
     }
+
+    private static IEnumerable<Shape> Leaves(Shape s) => s.Children.Count == 0 ? [s] : s.Children.SelectMany(Leaves);
 
     /// <summary>Applies facial expression intensities (VRM preset names such as "a", "joy", "blink_l", each in [0,1]) to a
     /// posed character; null when the model has no expressions.</summary>
@@ -139,7 +139,8 @@ public sealed class MirrorStage
         // Leave Target to the swap animation; portrait needs extra distance for the arms.
         var halfExtent = Character.Height * .75f * MathF.Max(1, 1 / aspect);
         var distance = halfExtent / MathF.Tan(Camera.FieldOfView / 2) + Character.Height * .25f;
-        Camera = new(distance, 0, .12f) { Target = Camera.Target };
+        Camera.Orbit(-Camera.Yaw, .12f - Camera.Pitch);
+        Camera.Zoom(Camera.Distance / distance);
     }
 
     // Normalizes the height, turns the model toward the camera and stands its feet at the origin, the island's center.

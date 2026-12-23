@@ -70,7 +70,7 @@ for scene in Equipment Telemetry Surface; do
     for attempt in 1 2 3; do
         sleep 10
         xcrun simctl io "$device" screenshot "artifacts/ios-gallery-$scene.png"
-        if swift scripts/check-gallery-screenshot.swift "artifacts/ios-gallery-$scene.png"; then
+        if "${PYTHON:-python3}" scripts/check-gallery-screenshot.py "artifacts/ios-gallery-$scene.png"; then
             visible=true
             break
         fi

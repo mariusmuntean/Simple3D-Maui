@@ -16,6 +16,7 @@ namespace Simple3D.Demo.Mirror;
 public sealed class CameraPoseSource(bool preferFront = true) : PoseSource
 {
     private readonly DispatchQueue _queue = new("dev.simple3d.mirror.camera");
+    private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private AVCaptureSession? _session;
     private Delegate? _delegate;
     private bool _mirrored = true;
@@ -39,33 +40,40 @@ public sealed class CameraPoseSource(bool preferFront = true) : PoseSource
     internal AVCaptureSession? Session => _session;
     internal event Action? SessionChanged;
 
-    public override Task StartAsync()
+    public override async Task StartAsync()
     {
-        if (_session is not null) return Task.CompletedTask;
-        var preferred = preferFront ? AVCaptureDevicePosition.Front : AVCaptureDevicePosition.Back;
-        var device = AVCaptureDevice.GetDefaultDevice(AVCaptureDeviceType.BuiltInWideAngleCamera, AVMediaTypes.Video, preferred)
-            ?? AVCaptureDevice.GetDefaultDevice(AVMediaTypes.Video)
-            ?? throw new InvalidOperationException("This device has no camera.");
-        // Only the front camera's preview is mirrored; external or back cameras show the scene as is.
-        _mirrored = device.Position == AVCaptureDevicePosition.Front;
-        var input = AVCaptureDeviceInput.FromDevice(device, out var inputError)
-            ?? throw new InvalidOperationException($"The camera could not be opened: {inputError?.LocalizedDescription}");
-        var session = new AVCaptureSession();
-        try { Configure(session, input); }
-        catch
+        Task running;
+        await _lifecycle.WaitAsync().ConfigureAwait(false);
+        try
         {
-            // Release a half-configured session; nothing else holds it yet.
-            session.Dispose(); input.Dispose(); _delegate?.Dispose(); _delegate = null;
-            throw;
+            if (_session is not null) return;
+            var preferred = preferFront ? AVCaptureDevicePosition.Front : AVCaptureDevicePosition.Back;
+            var device = AVCaptureDevice.GetDefaultDevice(AVCaptureDeviceType.BuiltInWideAngleCamera, AVMediaTypes.Video, preferred)
+                ?? AVCaptureDevice.GetDefaultDevice(AVMediaTypes.Video)
+                ?? throw new InvalidOperationException("This device has no camera.");
+            // Only the front camera's preview is mirrored; external or back cameras show the scene as is.
+            _mirrored = device.Position == AVCaptureDevicePosition.Front;
+            var input = AVCaptureDeviceInput.FromDevice(device, out var inputError)
+                ?? throw new InvalidOperationException($"The camera could not be opened: {inputError?.LocalizedDescription}");
+            var session = new AVCaptureSession();
+            try { Configure(session, input); }
+            catch
+            {
+                // Release a half-configured session; nothing else holds it yet.
+                session.Dispose(); input.Dispose(); _delegate?.Dispose(); _delegate = null;
+                throw;
+            }
+            _session = session;
+            _device = device;
+            // startRunning blocks; never call it on the UI thread. Stop waits for this task.
+            running = _running = Task.Run(() =>
+            {
+                session.StartRunning();
+                MainThread.BeginInvokeOnMainThread(() => SessionChanged?.Invoke());
+            });
         }
-        _session = session;
-        _device = device;
-        // startRunning blocks; never call it on the UI thread. Stop waits for this task.
-        return _running = Task.Run(() =>
-        {
-            session.StartRunning();
-            MainThread.BeginInvokeOnMainThread(() => SessionChanged?.Invoke());
-        });
+        finally { _lifecycle.Release(); }
+        await running.ConfigureAwait(false);
     }
 
     private void Configure(AVCaptureSession session, AVCaptureDeviceInput input)
@@ -121,29 +129,39 @@ public sealed class CameraPoseSource(bool preferFront = true) : PoseSource
     }
 #endif
 
-    public override Task StopAsync()
+    public override async Task StopAsync()
     {
-        var session = _session;
-        if (session is null) return Task.CompletedTask;
-        _session = null;
-        _device = null;
-        SessionChanged?.Invoke();
-        var running = _running;
-        return Task.Run(async () =>
+        await _lifecycle.WaitAsync().ConfigureAwait(false);
+        try
         {
-            try { await running.ConfigureAwait(false); } catch { }
-            session.StopRunning();
-            // Drain the analysis queue before releasing the detector it uses.
-            _queue.DispatchSync(() => { });
-            foreach (var output in session.Outputs) session.RemoveOutput(output);
-            foreach (var input in session.Inputs) session.RemoveInput(input);
-            session.Dispose();
-            _delegate?.Dispose();
-            _delegate = null;
-        });
+            var session = _session;
+            if (session is null) return;
+            _session = null;
+            _device = null;
+            // The preview handler reads Session; like the start notification, it must run on the main thread.
+            MainThread.BeginInvokeOnMainThread(() => SessionChanged?.Invoke());
+            var running = _running;
+            await Task.Run(async () =>
+            {
+                try { await running.ConfigureAwait(false); } catch { }
+                session.StopRunning();
+                // Drain the analysis queue before releasing the detector it uses.
+                _queue.DispatchSync(() => { });
+                foreach (var output in session.Outputs) session.RemoveOutput(output);
+                foreach (var input in session.Inputs) session.RemoveInput(input);
+                session.Dispose();
+                _delegate?.Dispose();
+                _delegate = null;
+            }).ConfigureAwait(false);
+        }
+        finally { _lifecycle.Release(); }
     }
 
-    public override async ValueTask DisposeAsync() => await StopAsync();
+    public override async ValueTask DisposeAsync()
+    {
+        await StopAsync().ConfigureAwait(false);
+        _queue.Dispose();
+    }
 
     private sealed class Delegate(CameraPoseSource owner) : AVCaptureVideoDataOutputSampleBufferDelegate
     {

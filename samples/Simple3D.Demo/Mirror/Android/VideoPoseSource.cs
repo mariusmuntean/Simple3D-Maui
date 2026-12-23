@@ -8,35 +8,12 @@ using Xamarin.Google.MLKit.Vision.Common;
 namespace Simple3D.Demo.Mirror;
 
 /// <summary>Plays an MP4 in real time and analyzes its frames, skipping frames that are already late. With a recording, its landmarks replace detection.</summary>
-public sealed class VideoPoseSource(string path, bool loop = false, IReadOnlyList<PoseFrame>? recording = null) : PoseSource, IAndroidPosePreview
+public sealed class VideoPoseSource(string path, bool loop = false, IReadOnlyList<PoseFrame>? recording = null)
+    : VideoPoseSourceBase(path, loop), IAndroidPosePreview
 {
-    private readonly SemaphoreSlim lifecycle = new(1, 1);
-    private CancellationTokenSource? cancellation;
-    private bool disposed;
-    public override bool IsMirrored => false;
     public event Action<Bitmap>? ImageReady;
 
-    public override async Task StartAsync()
-    {
-        await lifecycle.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            ObjectDisposedException.ThrowIf(disposed, this);
-            if (!Completion.IsCompleted) return;
-            if (!File.Exists(path))
-            {
-                var error = new FileNotFoundException("The pose video could not be found.", path);
-                ReportError(error);
-                throw error;
-            }
-            cancellation?.Dispose();
-            cancellation = new CancellationTokenSource();
-            Completion = Task.Run(() => PlayAsync(cancellation.Token));
-        }
-        finally { lifecycle.Release(); }
-    }
-
-    private async Task PlayAsync(CancellationToken token)
+    protected override async Task PlayAsync(CancellationToken token)
     {
         try
         {
@@ -98,34 +75,7 @@ public sealed class VideoPoseSource(string path, bool loop = false, IReadOnlyLis
         return await detector.DetectAsync(input, bitmap.Width, bitmap.Height, timestamp).ConfigureAwait(false);
     }
 
-    public override async Task StopAsync()
-    {
-        await lifecycle.WaitAsync().ConfigureAwait(false);
-        try { await StopCoreAsync().ConfigureAwait(false); }
-        finally { lifecycle.Release(); }
-    }
-
-    private async Task StopCoreAsync()
-    {
-        cancellation?.Cancel();
-        try { await Completion.ConfigureAwait(false); }
-        catch { /* Playback failures are exposed by Failed and Completion. */ }
-        cancellation?.Dispose();
-        cancellation = null;
-    }
-
-    public override async ValueTask DisposeAsync()
-    {
-        await lifecycle.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            if (disposed) return;
-            disposed = true;
-            await StopCoreAsync().ConfigureAwait(false);
-            ImageReady = null;
-        }
-        finally { lifecycle.Release(); }
-    }
+    protected override void ReleasePreview() => ImageReady = null;
 
     /// <summary>
     /// Random-access frames from MediaMetadataRetriever (upright, ARGB_8888), with presentation times from MediaExtractor.

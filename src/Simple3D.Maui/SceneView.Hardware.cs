@@ -15,7 +15,9 @@ public sealed partial class SceneView
     /// <summary>Native backend description, fallback reason, initialization status, or why the current scene content was skipped (for example exceeding the triangle budget).</summary>
     public string? RenderingDiagnostic { get; private set; }
     /// <summary>CPU elapsed time preparing and submitting the last GPU frame, including driver blocking. Not GPU execution time or displayed FPS.</summary>
-    public double LastHardwareSubmissionMilliseconds { get; private set; }
+    [Obsolete("Use LastFrameMilliseconds, which holds the same value after a hardware frame. This property will be removed in 1.0.")]
+    public double LastHardwareSubmissionMilliseconds => _lastHardwareSubmissionMilliseconds;
+    private double _lastHardwareSubmissionMilliseconds;
     /// <summary>CPU time of the last frame: software rasterization (near zero when an unchanged image is repainted), or GPU frame preparation and submission (not GPU execution time).</summary>
     public double LastFrameMilliseconds { get; private set; }
     /// <summary>Pixel width of the last presented 3D frame (may be below the view's pixel size, see <see cref="MaximumRenderDimension"/>).</summary>
@@ -34,6 +36,13 @@ public sealed partial class SceneView
     private readonly Grid _surfaces = new();
     private readonly SkiaSharp.Views.Maui.Controls.SKCanvasView _canvas = new() { InputTransparent = true };
     private readonly GpuScene _gpuScene = new();
+    // Picking prepares its own scene at pick size, so it never replaces the frame being presented.
+    private readonly GpuScene _pickScene = new();
+    // Whether the last hardware frame's scene was prepared; the Apple overlay shows labels only then.
+    private bool _gpuScenePrepared;
+#if !ANDROID
+    private readonly List<ProjectedLabel> _overlayLabels = new();
+#endif
     private GpuSurface? _gpuSurface;
     private bool _hardwareFailed;
 #if IOS || MACCATALYST
@@ -119,19 +128,30 @@ public sealed partial class SceneView
     // renderPixelsPerDip: Render pixels per device-independent unit; sizes the selection outline.
     internal GpuFrame? PrepareHardwareFrame(int width, int height, double renderPixelsPerDip = 1) =>
         TryUpdateGpuScene(width, height) ? new(_gpuScene, Scene, Camera, SelectedShape, BackgroundPixel(), GpuFrame.ClampOutlineRadius(renderPixelsPerDip)) : null;
-    private bool TryUpdateGpuScene(int width, int height)
+    private bool TryUpdateGpuScene(int width, int height) => _gpuScenePrepared = TryPrepare(_gpuScene, width, height);
+    // GPU picking at pick-buffer size; the prepared items are dropped afterwards.
+    private Shape? PickHardware(double x, double y, int width, int height)
+    {
+        try { return TryPrepare(_pickScene, width, height) ? _pickScene.Pick(x, y) : null; }
+        finally { _pickScene.Clear(); }
+    }
+    private bool TryPrepare(GpuScene target, int width, int height)
     {
         try
         {
-            _gpuScene.Update(Scene, Camera, width, height);
+            target.Update(Scene, Camera, width, height);
             return true;
         }
         catch (GpuSceneException error)
         {
-            // Skip the frame but keep the backend: the next valid scene renders normally.
-            if (RenderingDiagnostic != error.Message) SetBackend(ActiveRenderingBackend, error.Message);
+            ReportSceneContentError(error);
             return false;
         }
+    }
+    internal void ReportSceneContentError(GpuSceneException error)
+    {
+        // Skip the frame but keep the backend: the next valid scene renders normally.
+        if (RenderingDiagnostic != error.Message) SetBackend(ActiveRenderingBackend, error.Message);
     }
     internal bool CanRenderHardware => !_hardwareFailed && RenderingMode != RenderingMode.Software;
     /// <summary>Whether the Metal frame should be presented inside the Core Animation transaction, so the
@@ -140,7 +160,7 @@ public sealed partial class SceneView
     // width, height: Render width of the presented frame (the space of its projected labels).
     internal void HardwareFrameSubmitted(string name, double submissionMilliseconds, int width, int height)
     {
-        LastHardwareSubmissionMilliseconds = submissionMilliseconds;
+        _lastHardwareSubmissionMilliseconds = submissionMilliseconds;
         RecordFrame(submissionMilliseconds, width, height);
         _presentedLabels.Clear(); _presentedLabels.AddRange(_gpuScene.Labels);
         _presentedWidth = width; _presentedHeight = height;
@@ -177,13 +197,16 @@ public sealed partial class SceneView
 #if ANDROID
         return _presentedWidth > 0 ? (_presentedLabels, _presentedWidth, _presentedHeight) : null;
 #else
-        return TryUpdateGpuScene(surfaceWidth, surfaceHeight) ? (_gpuScene.Labels, surfaceWidth, surfaceHeight) : null;
+        // Project at surface size from the current camera, without preparing the scene a second time.
+        if (!_gpuScenePrepared) return null;
+        LabelProjection.Project(Camera, Scene.Labels, surfaceWidth, surfaceHeight, _overlayLabels);
+        return (_overlayLabels, surfaceWidth, surfaceHeight);
 #endif
     }
     private void ReleaseHardware()
     {
         // Do not keep the last hardware scene (shapes, texture pixels) alive after leaving hardware.
-        _gpuScene.Clear();
+        _gpuScene.Clear(); _pickScene.Clear(); _gpuScenePrepared = false;
         _presentedLabels.Clear(); _presentedWidth = _presentedHeight = 0;
         if (_gpuSurface is not { } surface) return;
         _gpuSurface = null;

@@ -118,12 +118,10 @@ internal sealed class ApplePoseDetector : IDisposable
         return new PoseFrame(timestamp, (int)image.Width, (int)image.Height, largest) { Face = face };
     }
 
-    // The face nearest the body's nose (or shoulders), else the largest face.
+    // The face nearest the body's nose or shoulder midpoint, else the largest face.
     private static FaceFrame? FindFace(VNFaceObservation[] faces, Landmark[]? body, nint width, nint height)
     {
-        Landmark? anchor = body is null ? null : body[(int)BodyJoint.Nose] is { Confidence: > .1f } nose ? nose
-            : new((body[(int)BodyJoint.LeftShoulder].X + body[(int)BodyJoint.RightShoulder].X) / 2,
-                (body[(int)BodyJoint.LeftShoulder].Y + body[(int)BodyJoint.RightShoulder].Y) / 2, 1);
+        Landmark? anchor = FaceAnchor.Of(body);
         VNFaceObservation? best = null;
         var bestScore = double.PositiveInfinity;
         foreach (var face in faces)

@@ -47,7 +47,7 @@ public sealed class Skeleton
             copy[i] = joint with { Rotation = Normalized(joint.Rotation, nameof(joints)) };
             var bind = joint.InverseBind;
             // CPU skinning drops w and GPU skinning keeps it: only affine matrices render the same on both.
-            if (!Finite(bind) || MathF.Abs(bind.M14) + MathF.Abs(bind.M24) + MathF.Abs(bind.M34) + MathF.Abs(bind.M44 - 1) > 1e-4f)
+            if (!Finite(bind) || !IsAffine(bind))
                 throw new ArgumentOutOfRangeException(nameof(joints), "Inverse bind matrices must be finite and affine.");
         }
         var root = rootTransform ?? Matrix4x4.Identity;
@@ -73,6 +73,19 @@ public sealed class Skeleton
         float.IsFinite(m.M21) && float.IsFinite(m.M22) && float.IsFinite(m.M23) && float.IsFinite(m.M24) &&
         float.IsFinite(m.M31) && float.IsFinite(m.M32) && float.IsFinite(m.M33) && float.IsFinite(m.M34) &&
         float.IsFinite(m.M41) && float.IsFinite(m.M42) && float.IsFinite(m.M43) && float.IsFinite(m.M44);
+
+    // Skinning keeps w on the GPU but drops it on the CPU: only affine binds render the same on both.
+    // Written inverted so nonfinite matrices pass, exactly like the reader's earlier inline check, which rejects them elsewhere.
+    internal static bool IsAffine(Matrix4x4 m) =>
+        !(MathF.Abs(m.M14) + MathF.Abs(m.M24) + MathF.Abs(m.M34) + MathF.Abs(m.M44 - 1) > 1e-4f);
+
+    // Rotation and translation closeness with the bottom row ignored, used to merge skins sharing bind matrices.
+    internal static bool IsCloseTo(Matrix4x4 a, Matrix4x4 b)
+    {
+        var d = a - b;
+        return MathF.Abs(d.M11) + MathF.Abs(d.M12) + MathF.Abs(d.M13) + MathF.Abs(d.M21) + MathF.Abs(d.M22) + MathF.Abs(d.M23) +
+            MathF.Abs(d.M31) + MathF.Abs(d.M32) + MathF.Abs(d.M33) + MathF.Abs(d.M41) + MathF.Abs(d.M42) + MathF.Abs(d.M43) < 1e-3f;
+    }
 }
 
 /// <summary>An immutable pose: one local rotation per joint plus an offset added to the root joints' rest translation.</summary>
@@ -235,7 +248,7 @@ public sealed class SkinnedMesh
         if (targets.Any(t => t is null || t.PositionDeltas.Count != mesh.Vertices.Count))
             throw new ArgumentException("Each morph target needs one offset per vertex.", nameof(morphTargets));
         // With weights in [0,1], a vertex stays inside its bind position plus every target's negative or positive offsets.
-        var low = mesh.Vertices.ToArray(); var high = mesh.Vertices.ToArray();
+        var low = mesh.Vertices.ToArray(); var high = (Vector3[])low.Clone();
         foreach (var target in targets)
             foreach (var v in target.Affected)
             {

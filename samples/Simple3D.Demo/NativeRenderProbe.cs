@@ -25,8 +25,9 @@ internal static class NativeRenderProbe
         if (Environment.GetEnvironmentVariable("SIMPLE3D_APPEARANCE_PERFORMANCE") == "1")
             AppearancePerformanceProbe.Run();
 
-        foreach (var sample in DemoScenes.All)
+        foreach (var (_, create) in DemoScenes.All)
         {
+            var sample = create();
             renderer.RenderInto(sample.Scene, sample.Camera, target);
             CheckRendered(sample.Name, target);
             var owned = renderer.Render(sample.Scene, sample.Camera, target.Width, target.Height);

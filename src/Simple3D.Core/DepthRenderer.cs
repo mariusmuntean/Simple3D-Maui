@@ -123,6 +123,7 @@ public sealed class DepthRenderer
     public const long MaximumRasterSamples = 16_000_000;
     private float[] _depth = [];
     private readonly List<(Shape Shape, Matrix4x4 Transform)> _nodes = new();
+    private readonly Stack<(IReadOnlyList<Shape> Nodes, int Index, Matrix4x4 Parent)> _scratch = new();
 
     /// <summary>Renders an owned snapshot. Dimensions must be 1..2048; background must be opaque. Equal-depth pixels favor earlier shapes. Scenes exceeding triangle or node budgets throw.</summary>
     public RenderFrame Render(Scene scene, Camera camera, int width, int height, uint background = 0xFFF4F6FA)
@@ -167,13 +168,9 @@ public sealed class DepthRenderer
 
     private List<(Shape Shape, Matrix4x4 Transform)> PrepareNodes(Scene scene)
     {
-        long triangles = 0;
-        foreach (var node in scene.Flatten())
-        {
-            triangles += node.Shape.TriangleCount;
-            if (triangles > MaximumTriangles) throw new ArgumentException("Scene exceeds triangle budget.", nameof(scene));
-            _nodes.Add(node);
-        }
+        var status = scene.FlattenInto(_nodes, _scratch, MaximumTriangles, out _, out _);
+        if (status == Scene.FlattenStatus.NodeBudgetExceeded) throw new ArgumentException("Scene exceeds node visit budget.");
+        if (status == Scene.FlattenStatus.TriangleBudgetExceeded) throw new ArgumentException("Scene exceeds triangle budget.", nameof(scene));
         return _nodes;
     }
 
@@ -213,7 +210,7 @@ public sealed class DepthRenderer
                 if (smooth) normalTransform = Matrix4x4.Transpose(inverse);
             }
             var attributes = texture is not null || smooth || geometry?.Colors is not null;
-            var tint = Rgb(shape.Color);
+            var tint = Argb.Rgb(shape.Color);
             for (var triangleIndex = 0; triangleIndex < triangleCount; triangleIndex++)
             {
                 var triangle = mesh[triangleIndex];
@@ -228,7 +225,7 @@ public sealed class DepthRenderer
                 normal /= magnitude;
                 if (facing < 0) normal = -normal;
                 var flatColor = tint * Illumination(normal, material.Lit);
-                var color = Pack(flatColor);
+                var color = Argb.Pack(flatColor);
                 input[0] = new(View(a), default, flatColor);
                 input[1] = new(View(b), default, flatColor);
                 input[2] = new(View(c), default, flatColor);
@@ -247,7 +244,7 @@ public sealed class DepthRenderer
                             if (facing < 0 && max > 0 && float.IsFinite(max)) vertexNormal = -vertexNormal;
                             vertexColor = tint * Illumination(vertexNormal, true);
                         }
-                        if (geometry.Colors is not null) vertexColor *= Rgb(geometry.Colors[index]) / 255;
+                        if (geometry.Colors is not null) vertexColor *= Argb.Rgb(geometry.Colors[index]) / 255;
                         input[vertex] = new(input[vertex].Position, geometry.TextureCoordinates?[index] ?? default, vertexColor);
                     }
                 }
@@ -279,14 +276,7 @@ public sealed class DepthRenderer
         }
 
         var labels = new List<ProjectedLabel>();
-        foreach (var label in scene.Labels)
-        {
-            var v = View(label.Position);
-            if (!Finite(v) || v.Z < camera.NearPlane) continue;
-            var p = Project(v);
-            if (p.X >= 0 && p.X < width && p.Y >= 0 && p.Y < height)
-                labels.Add(new(label, new((float)p.X, (float)p.Y), v.Z));
-        }
+        LabelProjection.Project(camera, scene.Labels, width, height, labels);
         return (nodes.Select(n => n.Shape).ToArray(), labels.ToArray(), rasterSamples);
 
         Vector3 View(Vector3 p)
@@ -375,9 +365,9 @@ public sealed class DepthRenderer
                         {
                             var u = va.UV.X * w0 + vb.UV.X * w1 + vc.UV.X * w2;
                             var v = va.UV.Y * w0 + vb.UV.Y * w1 + vc.UV.Y * w2;
-                            interpolated *= Rgb(texture.SampleCore(u, v)) / 255;
+                            interpolated *= Argb.Rgb(texture.SampleCore(u, v)) / 255;
                         }
-                        pixels[index] = Pack(interpolated);
+                        pixels[index] = Argb.Pack(interpolated);
                         ids[index] = id;
                     }
                 }
@@ -387,12 +377,6 @@ public sealed class DepthRenderer
     private static bool Finite(Vector3 p) => float.IsFinite(p.X) && float.IsFinite(p.Y) && float.IsFinite(p.Z);
     private static double Edge((double X, double Y) a, (double X, double Y) b, double x, double y) =>
         (b.X - a.X) * (y - a.Y) - (b.Y - a.Y) * (x - a.X);
-    private static Vector3 Rgb(uint color) => new((color >> 16) & 255, (color >> 8) & 255, color & 255);
-    private static uint Pack(Vector3 color)
-    {
-        color = Vector3.Clamp(color, Vector3.Zero, new Vector3(255));
-        return 0xFF000000 | ((uint)color.X << 16) | ((uint)color.Y << 8) | (uint)color.Z;
-    }
 
     private readonly record struct RenderVertex(Vector3 Position, Vector2 UV, Vector3 Color)
     {

@@ -20,6 +20,14 @@ public sealed class Shape
         HierarchyDepth = Children.Count == 0 ? 1 : 1 + Children.Max(c => c.HierarchyDepth);
     }
 
+    // Null keeps the current value; the clear flags drop the optional name and the imported rotation.
+    private Shape With(IReadOnlyList<Triangle3>? mesh = null, uint? color = null, Vector3? position = null, Vector3? rotation = null,
+        Vector3? size = null, string? name = null, IReadOnlyList<Shape>? children = null, Material? material = null,
+        Mesh? geometry = null, Quaternion? quaternion = null, bool clearName = false, bool clearQuaternion = false)
+        => new(mesh ?? Mesh, color ?? Color, position ?? Position, rotation ?? Rotation, size ?? Size,
+            name ?? (clearName ? null : Name), children ?? Children, material ?? Material, geometry ?? Geometry,
+            quaternion ?? (clearQuaternion ? null : _quaternion));
+
     /// <summary>Opaque packed 0xAARRGGBB surface color.</summary>
     public uint Color { get; }
     /// <summary>Local position relative to the parent.</summary>
@@ -48,7 +56,7 @@ public sealed class Shape
         RequireFinite(x, nameof(x));
         RequireFinite(y, nameof(y));
         RequireFinite(z, nameof(z));
-        return new(Mesh, Color, new(x, y, z), Rotation, Size, Name, Children, Material, Geometry, _quaternion);
+        return With(position: new(x, y, z));
     }
 
     /// <summary>Returns a copy with absolute Euler angles in radians, preserving position and size.</summary>
@@ -57,14 +65,15 @@ public sealed class Shape
         RequireFinite(x, nameof(x));
         RequireFinite(y, nameof(y));
         RequireFinite(z, nameof(z));
-        return new(Mesh, Color, Position, new(x, y, z), Size, Name, Children, Material, Geometry);
+        // Public Euler edits replace imported rotations.
+        return With(rotation: new(x, y, z), clearQuaternion: true);
     }
 
     /// <summary>Returns a copy with a uniform size; repeated calls replace the previous size.</summary>
     public Shape Scaled(float size)
     {
         RequirePositive(size, nameof(size));
-        return new(Mesh, Color, Position, Rotation, new(size), Name, Children, Material, Geometry, _quaternion);
+        return With(size: new(size));
     }
 
     /// <summary>Returns a copy with absolute positive dimensions, preserving position and rotation.</summary>
@@ -73,7 +82,7 @@ public sealed class Shape
         RequirePositive(x, nameof(x));
         RequirePositive(y, nameof(y));
         RequirePositive(z, nameof(z));
-        return new(Mesh, Color, Position, Rotation, new(x, y, z), Name, Children, Material, Geometry, _quaternion);
+        return With(size: new(x, y, z));
     }
     /// <summary>Optional application identifier.</summary>
     public string? Name { get; }
@@ -84,7 +93,7 @@ public sealed class Shape
     /// <summary>Indexed geometry, or null for untextured cached primitives and groups.</summary>
     public Mesh? Geometry { get; }
     /// <summary>Returns a copy with an application identifier.</summary>
-    public Shape Named(string? name) => new(Mesh, Color, Position, Rotation, Size, name, Children, Material, Geometry, _quaternion);
+    public Shape Named(string? name) => With(name: name, clearName: name is null);
     /// <summary>Returns a copy with a different immutable material.</summary>
     public Shape WithMaterial(Material material)
     {
@@ -94,7 +103,7 @@ public sealed class Shape
         if (material.Texture is not null && geometry?.TextureCoordinates is null)
             throw new ArgumentException("Textured shapes require mesh texture coordinates.", nameof(material));
         var triangles = Mesh is PosedGeometry ? Mesh : geometry?.Triangles ?? Mesh;
-        return new(triangles, material.Color, Position, Rotation, Size, Name, Children, material, geometry, _quaternion);
+        return With(mesh: triangles, color: material.Color, material: material, geometry: geometry);
     }
     /// <summary>Creates an instance of skinned geometry in its skeleton's rest pose.</summary>
     public static Shape FromSkinnedMesh(SkinnedMesh mesh, Material? material = null)
@@ -119,25 +128,13 @@ public sealed class Shape
         if (!matched) throw new ArgumentException("No skinned geometry in this shape uses the pose's skeleton.", nameof(pose));
         return posed;
     }
-    private Shape Posed(SkeletonPose pose, ref bool matched)
-    {
-        Shape[]? children = null;
-        for (var i = 0; i < Children.Count; i++)
+    private Shape Posed(SkeletonPose pose, ref bool matched) =>
+        Rewritten((posed, ref hit) =>
         {
-            var child = Children[i].Posed(pose, ref matched);
-            if (ReferenceEquals(child, Children[i])) continue;
-            children ??= Children.ToArray();
-            children[i] = child;
-        }
-        var mesh = Mesh;
-        if (Mesh is PosedGeometry posed && ReferenceEquals(posed.Skinned.Skeleton, pose.Skeleton))
-        {
-            matched = true;
-            if (!ReferenceEquals(posed.Pose, pose)) mesh = new PosedGeometry(posed.Skinned, pose, posed.MorphWeights);
-        }
-        if (children is null && ReferenceEquals(mesh, Mesh)) return this;
-        return new(mesh, Color, Position, Rotation, Size, Name, children is null ? Children : Array.AsReadOnly(children), Material, Geometry, _quaternion);
-    }
+            if (!ReferenceEquals(posed.Skinned.Skeleton, pose.Skeleton)) return null;
+            hit = true;
+            return ReferenceEquals(posed.Pose, pose) ? null : new PosedGeometry(posed.Skinned, pose, posed.MorphWeights);
+        }, ref matched);
     /// <summary>Current morph target weights of this node's skinned geometry, or null when it has none set.</summary>
     public IReadOnlyList<float>? MorphWeights => (Mesh as PosedGeometry)?.MorphWeights is { } weights ? Array.AsReadOnly(weights) : null;
     /// <summary>Returns a copy in which every node using <paramref name="mesh"/> blends its morph targets with <paramref name="weights"/>
@@ -154,27 +151,51 @@ public sealed class Shape
         if (required && !matched) throw new ArgumentException("No node in this shape uses the mesh.", nameof(mesh));
         return result;
     }
-    private Shape Morphed(SkinnedMesh target, float[]? weights, ref bool matched)
+    // One tree walk applying several meshes' weights, as GltfModel.ApplyExpressions does per frame.
+    internal Shape WithMorphWeights(IReadOnlyDictionary<SkinnedMesh, float[]> weights)
+    {
+        ArgumentNullException.ThrowIfNull(weights);
+        var blended = new Dictionary<SkinnedMesh, float[]?>(weights.Count);
+        foreach (var (mesh, values) in weights)
+        {
+            if (values.Length != mesh.MorphTargets.Count) throw new ArgumentException("Supply one weight per morph target.", nameof(weights));
+            foreach (var w in values) Validation.UnitInterval(w, nameof(weights));
+            blended[mesh] = values.All(w => w == 0) ? null : values;
+        }
+        var matched = false;
+        return Rewritten((posed, ref hit) =>
+        {
+            if (!blended.TryGetValue(posed.Skinned, out var values)) return null;
+            return SameWeights(posed, values) ? null : new PosedGeometry(posed.Skinned, posed.Pose, values);
+        }, ref matched);
+    }
+    private Shape Morphed(SkinnedMesh target, float[]? weights, ref bool matched) =>
+        Rewritten((posed, ref hit) =>
+        {
+            if (!ReferenceEquals(posed.Skinned, target)) return null;
+            hit = true;
+            // Unchanged weights keep the node, so a steady face costs nothing downstream.
+            return SameWeights(posed, weights) ? null : new PosedGeometry(posed.Skinned, posed.Pose, weights);
+        }, ref matched);
+    // Returns replacement geometry, or null to keep the node's mesh. Sets matched when the node was in scope.
+    private delegate IReadOnlyList<Triangle3>? MeshRewrite(PosedGeometry posed, ref bool matched);
+    // Copy-on-write rewrite: nodes are rebuilt only when they or a descendant changed, so untouched subtrees keep their identity.
+    private Shape Rewritten(MeshRewrite rewrite, ref bool matched)
     {
         Shape[]? children = null;
         for (var i = 0; i < Children.Count; i++)
         {
-            var child = Children[i].Morphed(target, weights, ref matched);
+            var child = Children[i].Rewritten(rewrite, ref matched);
             if (ReferenceEquals(child, Children[i])) continue;
             children ??= Children.ToArray();
             children[i] = child;
         }
-        var mesh = Mesh;
-        if (Mesh is PosedGeometry posed && ReferenceEquals(posed.Skinned, target))
-        {
-            matched = true;
-            // Unchanged weights keep the node, so a steady face costs nothing downstream.
-            var same = posed.MorphWeights is null ? weights is null : weights is not null && posed.MorphWeights.AsSpan().SequenceEqual(weights);
-            if (!same) mesh = new PosedGeometry(posed.Skinned, posed.Pose, weights);
-        }
-        if (children is null && ReferenceEquals(mesh, Mesh)) return this;
-        return new(mesh, Color, Position, Rotation, Size, Name, children is null ? Children : Array.AsReadOnly(children), Material, Geometry, _quaternion);
+        var replacement = Mesh is PosedGeometry posed ? rewrite(posed, ref matched) : null;
+        if (children is null && replacement is null) return this;
+        return With(mesh: replacement, children: children is null ? null : Array.AsReadOnly(children));
     }
+    private static bool SameWeights(PosedGeometry posed, float[]? weights) =>
+        posed.MorphWeights is null ? weights is null : weights is not null && posed.MorphWeights.AsSpan().SequenceEqual(weights);
     // Lighting normals: skinned shapes use posed normals.
     internal IReadOnlyList<Vector3>? ShadingNormals => Mesh is PosedGeometry posed ? posed.Normals : Geometry?.Normals;
     /// <summary>Creates an instance sharing an immutable indexed mesh.</summary>
@@ -202,10 +223,9 @@ public sealed class Shape
         var angles = MathF.Abs(m.M32) < .999999f
             ? new Vector3(pitch, MathF.Atan2(m.M31, m.M33), MathF.Atan2(m.M12, m.M22))
             : new Vector3(pitch, MathF.Atan2(-m.M13, m.M11), 0);
-        return new(Mesh, Color, translation, angles, scale, Name, Children, Material, Geometry, rotation);
+        return With(position: translation, rotation: angles, size: scale, quaternion: rotation);
     }
-    internal Shape WithChildren(Shape[] children) => new(Mesh, Color, Position, Rotation, Size, Name,
-        Array.AsReadOnly(children), Material, Geometry, _quaternion);
+    internal Shape WithChildren(Shape[] children) => With(children: Array.AsReadOnly(children));
     internal int HierarchyDepth { get; }
     internal Matrix4x4 Transform => Matrix4x4.CreateScale(Size) * (_quaternion is { } q ? Matrix4x4.CreateFromQuaternion(q) : Matrix4x4.CreateFromYawPitchRoll(Rotation.Y, Rotation.X, Rotation.Z)) * Matrix4x4.CreateTranslation(Position);
     /// <summary>Creates a cylindrical line between distinct finite endpoints. Thickness is a world-space diameter.</summary>

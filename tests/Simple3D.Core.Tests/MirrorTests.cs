@@ -154,6 +154,26 @@ internal static class MirrorTests
         Check(HandHeight(mirrored, "right") > HandHeight(mirrored, "left") + .3f && mirrored.WorldTransforms[bones["rightHand"]].Translation.X < 0,
             "mirrored: the raised hand appears on screen left, like a reflection");
 
+        // Mirrored hidden-limb confidence: low confidence on the person's left arm hides the character's right arm (rest pose),
+        // while the person's visible right arm still drives the character's left arm.
+        var oneArmHidden = raised.ToArray();
+        oneArmHidden[(int)BodyJoint.LeftElbow] = oneArmHidden[(int)BodyJoint.LeftElbow] with { Confidence = .1f };
+        oneArmHidden[(int)BodyJoint.LeftWrist] = oneArmHidden[(int)BodyJoint.LeftWrist] with { Confidence = .1f };
+        oneArmHidden[(int)BodyJoint.RightElbow] = new(.38f, .12f, 1);
+        oneArmHidden[(int)BodyJoint.RightWrist] = new(.37f, .02f, 1);
+        var hiddenMirrored = new HumanoidRetargeter(skeleton, bones, Quaternion.Identity).Retarget(oneArmHidden, 1, mirrored: true);
+        Check(hiddenMirrored.Rotations[bones["rightUpperArm"]] == skeleton.RestPose.Rotations[bones["rightUpperArm"]] &&
+            hiddenMirrored.Rotations[bones["rightLowerArm"]] == skeleton.RestPose.Rotations[bones["rightLowerArm"]] &&
+            HandHeight(hiddenMirrored, "left") > HandHeight(hiddenMirrored, "right") + .3f,
+            "mirrored hidden arm: low confidence on person's left keeps character's right at rest while left rises");
+
+        // Coincident shoulder and hip centres must not produce NaN in bow calculation.
+        var collapsed = Enumerable.Repeat(new Landmark(.5f, .5f, 1), PoseFrame.JointCount).ToArray();
+        var collapsedPose = new HumanoidRetargeter(skeleton, bones, Quaternion.Identity).Retarget(collapsed, 1, mirrored: false);
+        Check(collapsedPose.Rotations.All(q => float.IsFinite(q.X) && float.IsFinite(q.Y) && float.IsFinite(q.Z) && float.IsFinite(q.W)) &&
+            float.IsFinite(collapsedPose.RootOffset.X) && float.IsFinite(collapsedPose.RootOffset.Y) && float.IsFinite(collapsedPose.RootOffset.Z),
+            "coincident shoulder/hip centres produce finite pose without NaN");
+
         // Bowing toward the camera: once the full torso length has been seen, a shorter torso bends the chest
         // forward (toward the camera, +Z) progressively along the spine, the pelvis only a little.
         var bowing = new HumanoidRetargeter(skeleton, bones, Quaternion.Identity);

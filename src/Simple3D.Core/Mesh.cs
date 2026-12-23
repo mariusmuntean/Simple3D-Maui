@@ -64,6 +64,14 @@ public sealed class Mesh
         });
     }
 
+    // Takes lists the public constructor already validated, so copies like WithCalculatedNormals skip revalidation.
+    private Mesh(IReadOnlyList<Vector3> vertices, IReadOnlyList<int> indices, IReadOnlyList<Vector2>? textureCoordinates,
+        IReadOnlyList<Vector3> normals, IReadOnlyList<uint>? colors)
+    {
+        (Vertices, Indices, TextureCoordinates, Normals, Colors) = (vertices, indices, textureCoordinates, normals, colors);
+        Triangles = new IndexedTriangles(Vertices, Indices);
+    }
+
     private static IReadOnlyList<T>? Copy<T>(IEnumerable<T>? values, int count, string name, Func<T,T> validate)
     {
         if (values is null) return null;
@@ -94,7 +102,7 @@ public sealed class Mesh
             var length = Math.Sqrt(n.X*n.X + n.Y*n.Y + n.Z*n.Z);
             normals[i] = length == 0 ? Vector3.UnitZ : new((float)(n.X/length), (float)(n.Y/length), (float)(n.Z/length));
         }
-        return new Mesh(Vertices, Indices, TextureCoordinates, normals, Colors);
+        return new(Vertices, Indices, TextureCoordinates, Array.AsReadOnly(normals), Colors);
     }
 
     // Keep indices as the source of truth; instances never expand shared vertices.

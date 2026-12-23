@@ -18,9 +18,9 @@ var scene = new Scene().Add(near).Add(far);
 Render(scene, camera);
 Check(ReferenceEquals(prepared.Pick(128.5, 128.5), near), "GPU geometric pick");
 Render(scene, camera);
-Check(renderer.GeometryUploads == 0 && renderer.TextureUploads == 0, "unchanged frame re-uploaded resources");
+Check(renderer.Uploads.Snapshot() is { Geometry: 0, Textures: 0 }, "unchanged frame re-uploaded resources");
 scene.Replace(near, near.Rotated(.2f, .3f, 0)); Render(scene, camera);
-Check(renderer.GeometryUploads == 0, "animation re-uploaded immutable geometry");
+Check(renderer.Uploads.Snapshot().Geometry == 0, "animation re-uploaded immutable geometry");
 Check(renderer.SupportsDirect && renderer.LastFrameDirect, "frames without a visible selection must render directly to the window surface");
 Console.WriteLine("PASS picking, geometry and texture reuse, direct path");
 
@@ -62,7 +62,7 @@ NativeGpuValidation.Run(renderer.Name, (s, c, options) =>
     renderer.Render(new(prepared, s, c, options.Selected, background, options.OutlineRadius), width, height, width, height);
     if (options.SkipReadback) { Gles.glFinish(); return []; }
     return renderer.ReadPixels(width, height);
-}, () => renderer.LastFrameDirect, () => new(renderer.GeometryUploads, renderer.TextureUploads, renderer.PaletteUploads, renderer.PaletteUploadBytes, renderer.DeltaUploads, renderer.DeltaUploadBytes, renderer.MorphUploads, renderer.MorphUploadBytes));
+}, () => renderer.LastFrameDirect, () => renderer.Uploads.Snapshot());
 Console.WriteLine("GPU_TESTS_PASS");
 return 0;
 

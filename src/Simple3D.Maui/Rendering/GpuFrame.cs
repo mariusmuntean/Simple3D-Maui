@@ -26,6 +26,18 @@ internal sealed record GpuFrame(GpuScene Geometry, Scene Scene, Camera Camera, S
         double.IsFinite(renderPixelsPerDip) ? Math.Clamp((int)Math.Round(renderPixelsPerDip), 1, 3) : 1;
 }
 
+// The documented selection highlight (docs/site/interaction-and-picking.md): a mint tint blended at one third
+// over the selected surface and a gold contour, identical on the software, Metal and OpenGL ES paths.
+internal static class SelectionPalette
+{
+    internal const uint Tint = 0xFF8EE1CD;
+    internal const uint Outline = 0xFFFFD27A;
+    // The same colors as shader float literals (channel / 255), and the tint weight.
+    internal const string TintRgb = "0.556863,0.882353,0.803922";
+    internal const string OutlineRgb = "1.0,0.823529,0.478431";
+    internal const string TintWeight = "0.333333";
+}
+
 [StructLayout(LayoutKind.Sequential)]
 internal struct GpuUniforms
 {
@@ -47,7 +59,7 @@ internal struct GpuUniforms
             MorphIndices0 = item.Morphs.Indices0, MorphIndices1 = item.Morphs.Indices1,
             MorphWeights0 = item.Morphs.Weights0, MorphWeights1 = item.Morphs.Weights1,
             MorphInfo = new(item.Geometry.MorphVertexCount, item.Morphs.Count, 0, 0),
-            Selection = new(ReferenceEquals(item.Shape, frame.Selected) ? 1 : 0, item.Shape.Material.DoubleSided ? 1 : 0, 0, 0)
+            Selection = new(ReferenceEquals(item.Shape, frame.Selected) ? 1 : 0, 0, 0, 0)
         };
     }
 }

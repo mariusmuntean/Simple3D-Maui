@@ -1,0 +1,17 @@
+display_name = "Read Only"
+description = "Reads and searches only: no file edits; shell limited to read-only git and search commands."
+safety = "safe"
+
+enable_connectors = false
+enable_background_processes = false
+enable_subagents = false
+
+[tools.write_file]
+permission = "never"
+
+[tools.edit]
+permission = "never"
+
+[tools.bash]
+permission = "ask"
+allowlist = ["cd", "echo", "git diff", "git log", "git show", "git status", "rg", "grep", "ls", "cat", "head", "tail", "wc", "find"]

@@ -121,7 +121,10 @@ var tests = new (string Name, Action Run)[]
         Assert(view.PaintBitmap(target).GetPixelSpan().SequenceEqual(original), "deselection did not restore original pixels");
         view.SelectAt(60, 60, 120, 120);
         view.Scene = new Scene().Add(Shape.Sphere());
-        Assert(view.SelectedShape is null, "scene replacement kept selection");
+        Assert(view.SelectedShape is null && notifications == 5, "scene replacement kept selection or raised no clear event");
+        view.Scene = new Scene().Add(Shape.Box());
+        view.ClearSelection();
+        Assert(notifications == 5, "replacing or clearing without a selection raised an event");
         view.ReleaseRenderResources();
     }),
     ("selection follows animated replacements and their visible outline", () =>
@@ -207,7 +210,7 @@ var tests = new (string Name, Action Run)[]
     }),
     ("animated selection survives concurrent pan and detail recovery", () =>
     {
-        var sample = DemoScenes.All.First(s => s.Name == "Equipment");
+        var sample = DemoScenes.All.First(s => s.Name == "Equipment").Create();
         sample.Animate(0);
         var view = new SceneView { Scene = sample.Scene, Camera = sample.Camera, MaximumRenderDimension = 768 };
         var target = view.CapturePaintTarget(614, 768);
@@ -348,6 +351,19 @@ var tests = new (string Name, Action Run)[]
         Assert(bytesPerFrame < 100_000, $"animation allocated {bytesPerFrame:N0} bytes/frame");
         Console.WriteLine($"Native paint path (animated Surface, 768x576): {bytesPerFrame:N0} managed bytes/frame on this runner");
         view.ReleaseRenderResources();
+    }),
+    ("demo catalog names match the scenes their factories create", () =>
+    {
+        foreach (var (name, create) in DemoScenes.All) Assert(create().Name == name, $"catalog name {name} differs from its scene");
+    }),
+    ("transparent scene backgrounds are rejected when set", () =>
+    {
+        var view = new SceneView();
+        var rejected = false;
+        try { view.SceneBackgroundColor = Color.FromRgba(1, 1, 1, .5); } catch (ArgumentException) { rejected = true; }
+        Assert(rejected && view.SceneBackgroundColor.Alpha == 1, "transparent background was accepted");
+        view.SceneBackgroundColor = Colors.Black;
+        Assert(view.SceneBackgroundColor == Colors.Black, "opaque background was rejected");
     }),
     ("disconnected view releases buffers without invalidating owned snapshots", () =>
     {

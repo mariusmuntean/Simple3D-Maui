@@ -1,9 +1,9 @@
 # Packaging and consumer validation
 
-The next release is `0.3.0`. The MAUI package depends on Core, so applications install `Simple3D.Maui` alone.
+The current release is `0.4.0`. The MAUI package depends on Core, so applications install `Simple3D.Maui` alone.
 
 ```bash
-dotnet add YourApp.csproj package Simple3D.Maui --version 0.3.0
+dotnet add YourApp.csproj package Simple3D.Maui --version 0.4.0
 ```
 
 Core-only applications install `Simple3D.Core` instead. See [Getting started](site/getting-started.md) for platform requirements, SkiaSharp registration and the first scene. The local-feed instructions below support development builds.
@@ -13,8 +13,8 @@ Core-only applications install `Simple3D.Core` instead. See [Getting started](si
 Use a clean committed checkout and .NET 10 with Android, iOS and Mac Catalyst workloads. Pack on macOS to include all three MAUI frameworks. Linux produces Android assets only and must not supply the public multi-platform package.
 
 ```bash
-dotnet pack src/Simple3D.Core -c Release -p:Version=0.3.0 -p:ContinuousIntegrationBuild=true -o artifacts/packages
-dotnet pack src/Simple3D.Maui -c Release -p:Version=0.3.0 -p:ContinuousIntegrationBuild=true -o artifacts/packages
+dotnet pack src/Simple3D.Core -c Release -p:Version=0.4.0 -p:ContinuousIntegrationBuild=true -o artifacts/packages
+dotnet pack src/Simple3D.Maui -c Release -p:Version=0.4.0 -p:ContinuousIntegrationBuild=true -o artifacts/packages
 ```
 
 Each package includes license metadata, repository commit, README, icon and XML documentation. Matching `.snupkg` files contain portable PDBs. .NET 10 supplies [Source Link for GitHub](https://github.com/dotnet/sourcelink). Deterministic compilation and CI path normalization remove machine-specific source paths; [SDK package validation](https://learn.microsoft.com/dotnet/fundamentals/package-validation/overview) checks asset compatibility after packing.
@@ -37,7 +37,7 @@ In an existing .NET 10 MAUI app, keep only supported targets (Android, iOS and M
 ```
 
 ```bash
-dotnet add YourApp.csproj package Simple3D.Maui --version 0.3.0 --no-restore
+dotnet add YourApp.csproj package Simple3D.Maui --version 0.4.0 --no-restore
 dotnet restore YourApp.csproj
 ```
 
@@ -57,7 +57,7 @@ The fixture copies gallery platform bootstrap and icon resources. It neither ref
 
 ## Release
 
-Push a committed changelog heading `## X.Y.Z · YYYY-MM-DD` with a real release date, then push the matching tag (for example, `git tag v0.3.0 && git push origin v0.3.0`). The [`release.yml`](../.github/workflows/release.yml) workflow takes the package version from the tag, runs tests, packs and validates both packages on macOS, attests the packages, and creates a GitHub Release with changelog notes and package/symbol assets. Versions containing `-` create prereleases.
+Push a committed changelog heading `## X.Y.Z · YYYY-MM-DD` with a real release date, then push the matching tag (for example, `git tag v0.4.0 && git push origin v0.4.0`). The [`release.yml`](../.github/workflows/release.yml) workflow takes the package version from the tag, runs tests, packs and validates both packages on macOS, attests the packages, and creates a GitHub Release with changelog notes and package/symbol assets. Versions containing `-` create prereleases.
 
 One-time setup: create the GitHub environment `release` with a required reviewer. Configure a [NuGet trusted publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing) policy for NuGet owner `marius.muntean`, GitHub owner `mariusmuntean`, repository `Simple3D-Maui`, workflow `release.yml`, and environment `release`, allowing the exact package IDs `Simple3D.Core` and `Simple3D.Maui`. No long-lived API key is needed.
 

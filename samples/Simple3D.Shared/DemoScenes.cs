@@ -13,11 +13,25 @@ public sealed record DemoScene(string Name, string Description, Scene Scene, Cam
 /// <summary>Shared scene factories for the app, examples and documentation images.</summary>
 public static partial class DemoScenes
 {
-    /// <summary>Creates examples progressing from primitives and data updates to meshes, hierarchy and linked motion.</summary>
-    public static IReadOnlyList<DemoScene> All => [.. Factories.Select(create => create())];
+    /// <summary>Named factories progressing from primitives and data updates to meshes, hierarchy and linked motion.</summary>
+    public static IReadOnlyList<(string Name, Func<DemoScene> Create)> All { get; } =
+    [
+        ("Equipment", Equipment),
+        ("Telemetry", Telemetry),
+        ("Surface", Surface),
+        ("Robot Arm", RobotArm),
+        ("Gantry Crane", GantryCrane),
+    ];
 
-    /// <summary>The factories behind <see cref="All"/>, in the same order, for creating one scene at a time.</summary>
-    public static IReadOnlyList<Func<DemoScene>> Factories => [Equipment, Telemetry, Surface, RobotArm, GantryCrane];
+    /// <summary>Creates a new camera with the same framing and projection settings as <paramref name="source"/>.</summary>
+    public static Camera CopyCamera(Camera source) => new(source.Distance, source.Yaw, source.Pitch)
+    {
+        Target = source.Target,
+        Projection = source.Projection,
+        FieldOfView = source.FieldOfView,
+        OrthographicHeight = source.OrthographicHeight,
+        NearPlane = source.NearPlane
+    };
 
     private static Action<float> AnimateNode(Scene scene, Shape initial, Func<float, Shape> atTime)
     {

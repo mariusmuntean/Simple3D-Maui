@@ -8,7 +8,7 @@ namespace Simple3D.Demo;
 public sealed class GalleryPage : ContentPage
 {
     // Each opened page gets its own scene: a scene view stays subscribed to its scene, so sharing one would keep closed pages alive.
-    private static readonly (string Name, Func<DemoScene> Create)[] Scenes = [.. DemoScenes.Factories.Select(create => (create().Name, create))];
+    private static IReadOnlyList<(string Name, Func<DemoScene> Create)> Scenes => DemoScenes.All;
     private readonly RendererSettings _renderer = new();
     private readonly RendererSheet _sheet;
     private readonly Grid _root = new();

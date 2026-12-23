@@ -91,13 +91,11 @@ internal sealed class MlKitPoseDetector(bool stream) : IDisposable
         return faces;
     }
 
-    // The face nearest the body's nose (or shoulders), else the largest face.
+    // The face nearest the body's nose or shoulder midpoint, else the largest face.
     private static FaceFrame? FindFace(Java.Util.IList? faces, Landmark[]? body, int width, int height)
     {
         if (faces is null) return null;
-        Landmark? anchor = body is null ? null : body[(int)BodyJoint.Nose] is { Confidence: > .1f } nose ? nose
-            : new((body[(int)BodyJoint.LeftShoulder].X + body[(int)BodyJoint.RightShoulder].X) / 2,
-                (body[(int)BodyJoint.LeftShoulder].Y + body[(int)BodyJoint.RightShoulder].Y) / 2, 1);
+        Landmark? anchor = FaceAnchor.Of(body);
         Face? best = null;
         var bestScore = double.PositiveInfinity;
         for (var i = 0; i < faces.Size(); i++)

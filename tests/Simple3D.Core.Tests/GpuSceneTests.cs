@@ -259,16 +259,31 @@ internal static class GpuSceneTests
         }
 
         // The budget is a scene error with its own type, not a device failure.
+        var renderer = new DepthRenderer();
         scene = new Scene();
         for (var i = 0; i <= DepthRenderer.MaximumTriangles / Shape.Box().TriangleCount; i++) scene.Add(Shape.Box());
         try { frame.Update(scene, camera, 100, 100); Check(false, "over-budget scene accepted"); }
-        catch (GpuSceneException) { }
-        // The node visit budget (enforced by Scene.Flatten) is a scene error too.
+        catch (GpuSceneException error) { Check(error.Message == "Scene exceeds triangle budget.", "GPU triangle budget message"); }
+        Check(frame.Items.Count == 0, "over-triangle-budget Update must leave Items empty");
+        try { renderer.Render(scene, camera, 16, 16); Check(false, "over-triangle-budget render accepted"); }
+        catch (ArgumentException error)
+        {
+            Check(error.GetType() == typeof(ArgumentException) && error.ParamName == "scene" &&
+                error.Message.StartsWith("Scene exceeds triangle budget.", StringComparison.Ordinal), "DepthRenderer triangle budget exception");
+        }
+        // The node visit budget (enforced by Scene.FlattenInto) is a scene error too.
         var group = Shape.Group(); // No geometry, so only the node budget applies.
         for (var depth = 0; depth < 4; depth++) group = Shape.Group(Enumerable.Repeat(group, 20).ToArray());
         scene = new Scene().Add(group);
         try { frame.Update(scene, camera, 100, 100); Check(false, "over-node-budget scene accepted"); }
-        catch (GpuSceneException error) { Check(error.Message.Contains("node"), "node budget message"); }
+        catch (GpuSceneException error) { Check(error.Message == "Scene exceeds node visit budget.", "GPU node budget message"); }
+        Check(frame.Items.Count == 0, "over-node-budget Update must leave Items empty");
+        try { renderer.Render(scene, camera, 16, 16); Check(false, "over-node-budget render accepted"); }
+        catch (ArgumentException error)
+        {
+            Check(error.GetType() == typeof(ArgumentException) && error.ParamName is null &&
+                error.Message == "Scene exceeds node visit budget.", "DepthRenderer node budget exception");
+        }
         // The GPU resource budget counts each distinct mesh and texture once, before any upload.
         var texture = new Texture2D(64, 64, Enumerable.Repeat(0xFF808080u, 64 * 64)); // 16 KiB
         var budgeted = new GpuScene { ResourceBudgetBytes = 20 * 1024 };
@@ -276,6 +291,7 @@ internal static class GpuSceneTests
         budgeted.Update(new Scene().Add(textured).Add(textured.At(2, 0, 0)), camera, 100, 100); // Shared texture and mesh: counted once.
         try { budgeted.Update(new Scene().Add(textured).Add(Shape.Box().WithMaterial(new Material(new Texture2D(64, 64, Enumerable.Repeat(0xFF808080u, 64 * 64))))), camera, 100, 100); Check(false, "over-resource-budget scene accepted"); }
         catch (GpuSceneException error) { Check(error.Message.Contains("MiB"), "resource budget message"); }
+        Check(budgeted.Items.Count == 0 && budgeted.Labels.Count == 0, "over-resource-budget Update must clear partial Items");
         budgeted.Clear();
         Check(budgeted.Items.Count == 0 && budgeted.Labels.Count == 0, "Clear must drop prepared items");
         Console.WriteLine("PASS GPU scene tolerates singular and overflowing transforms; budgets are scene errors");

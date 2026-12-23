@@ -1,7 +1,8 @@
+using System.Diagnostics;
 using Simple3D.Core;
 namespace Simple3D.Maui;
 
-internal static class GpuResources
+internal static class GpuTextureData
 {
     private static readonly Texture2D White = new(1, 1, new[] { 0xFFFFFFFFu });
     /// <summary>The item's texture, or a 1x1 white texture so every draw samples one.</summary>
@@ -9,11 +10,12 @@ internal static class GpuResources
     /// <summary>Texture pixels (0xAARRGGBB) as opaque RGBA8 bytes for native upload.</summary>
     internal static byte[] Rgba8(Texture2D texture)
     {
-        var bytes = new byte[texture.Width * texture.Height * 4];
-        for (var i = 0; i < texture.Pixels.Count; i++)
+        var pixels = texture.PixelSpan;
+        var bytes = new byte[pixels.Length * 4];
+        for (var i = 0; i < pixels.Length; i++)
         {
-            var c = texture.Pixels[i];
-            bytes[i * 4] = (byte)(c >> 16); bytes[i * 4 + 1] = (byte)(c >> 8); bytes[i * 4 + 2] = (byte)c; bytes[i * 4 + 3] = 255;
+            var c = pixels[i];
+            bytes[i * 4] = Argb.R(c); bytes[i * 4 + 1] = Argb.G(c); bytes[i * 4 + 2] = Argb.B(c); bytes[i * 4 + 3] = 255;
         }
         return bytes;
     }
@@ -38,7 +40,7 @@ internal sealed class GpuResources<TMesh, TTexture>(Action<TMesh> deleteMesh, Ac
         foreach (var item in frame.Geometry.Items)
         {
             _usedMeshes.Add(item.Geometry);
-            _usedTextures.Add(GpuResources.TextureOf(item));
+            _usedTextures.Add(GpuTextureData.TextureOf(item));
         }
         PruneUnused();
     }
@@ -57,4 +59,28 @@ internal sealed class GpuResources<TMesh, TTexture>(Action<TMesh> deleteMesh, Ac
         foreach (var key in cache.Keys) if (!used.Contains(key)) stale.Add(key);
         foreach (var key in stale) { delete(cache[key]); cache.Remove(key); }
     }
+}
+
+/// <summary>Resource uploads of the last frame, as counted by <see cref="GpuUploadCounters"/>.</summary>
+internal readonly record struct GpuUploadCounts(int Geometry, int Textures, int Palettes, int PaletteBytes,
+    int Deltas, long DeltaBytes, int Morphs, int MorphBytes);
+
+// Per-frame upload counters for the native GPU probes and tests. The counting calls compile away
+// unless a probe or test symbol is defined, so release frames never pay for them.
+internal sealed class GpuUploadCounters
+{
+    private GpuUploadCounts _counts;
+    internal GpuUploadCounts Snapshot() => _counts;
+    [Conditional("DEBUG"), Conditional("NATIVE_RENDER_PROBE"), Conditional("SIMPLE3D_GLES_TESTS")]
+    internal void Reset() => _counts = default;
+    [Conditional("DEBUG"), Conditional("NATIVE_RENDER_PROBE"), Conditional("SIMPLE3D_GLES_TESTS")]
+    internal void CountGeometry() => _counts = _counts with { Geometry = _counts.Geometry + 1 };
+    [Conditional("DEBUG"), Conditional("NATIVE_RENDER_PROBE"), Conditional("SIMPLE3D_GLES_TESTS")]
+    internal void CountTexture() => _counts = _counts with { Textures = _counts.Textures + 1 };
+    [Conditional("DEBUG"), Conditional("NATIVE_RENDER_PROBE"), Conditional("SIMPLE3D_GLES_TESTS")]
+    internal void CountPalette(int bytes) => _counts = _counts with { Palettes = _counts.Palettes + 1, PaletteBytes = _counts.PaletteBytes + bytes };
+    [Conditional("DEBUG"), Conditional("NATIVE_RENDER_PROBE"), Conditional("SIMPLE3D_GLES_TESTS")]
+    internal void CountDeltas(long bytes) => _counts = _counts with { Deltas = _counts.Deltas + 1, DeltaBytes = _counts.DeltaBytes + bytes };
+    [Conditional("DEBUG"), Conditional("NATIVE_RENDER_PROBE"), Conditional("SIMPLE3D_GLES_TESTS")]
+    internal void CountMorph() => _counts = _counts with { Morphs = _counts.Morphs + 1, MorphBytes = _counts.MorphBytes + GpuMorphs.UniformBytes };
 }

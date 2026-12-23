@@ -30,6 +30,7 @@ public sealed class Texture2D
     public int Height { get; }
     /// <summary>Copied row-major pixels packed as 0xFFRRGGBB.</summary>
     public IReadOnlyList<uint> Pixels { get; }
+    internal ReadOnlySpan<uint> PixelSpan => _pixels;
     /// <summary>Sampling filter.</summary>
     public TextureFilter Filter { get; }
     /// <summary>Addressing shared by both axes.</summary>
@@ -43,15 +44,17 @@ public sealed class Texture2D
     }
 
     // The decoder transfers exclusive ownership; neither it nor public callers retain this buffer.
+    // It also guarantees opaque pixels (it sets alpha itself), so they are not scanned again here.
     internal static Texture2D FromOwnedPixels(int width, int height, uint[] pixels,
-        TextureFilter filter, TextureAddressMode addressMode) => new(width, height, pixels, filter, addressMode);
-
-    private Texture2D(int width, int height, uint[] pixels, TextureFilter filter, TextureAddressMode addressMode)
+        TextureFilter filter, TextureAddressMode addressMode)
     {
         Validate(width, height, filter, addressMode);
         if (pixels.Length != width * height) throw new ArgumentException("Pixel count must match image dimensions.", nameof(pixels));
-        foreach (var pixel in pixels)
-            if (pixel >> 24 != 255) throw new ArgumentException("Texture pixels must be opaque.", nameof(pixels));
+        return new(width, height, pixels, filter, addressMode);
+    }
+
+    private Texture2D(int width, int height, uint[] pixels, TextureFilter filter, TextureAddressMode addressMode)
+    {
         _pixels = pixels;
         Width = width; Height = height; Filter = filter; AddressMode = addressMode;
         Pixels = Array.AsReadOnly(_pixels);
@@ -72,12 +75,16 @@ public sealed class Texture2D
         Validate(width, height, filter, addressMode);
         var copy = new uint[width * height];
         using var iterator = pixels.GetEnumerator();
+        var nonOpaque = false;
         for (var i = 0; i < copy.Length; i++)
         {
             if (!iterator.MoveNext()) throw new ArgumentException("Pixel count must match image dimensions.", nameof(pixels));
-            copy[i] = iterator.Current;
+            var pixel = iterator.Current;
+            if (pixel >> 24 != 255) nonOpaque = true;
+            copy[i] = pixel;
         }
         if (iterator.MoveNext()) throw new ArgumentException("Pixel count must match image dimensions.", nameof(pixels));
+        if (nonOpaque) throw new ArgumentException("Texture pixels must be opaque.", nameof(pixels));
         return copy;
     }
 

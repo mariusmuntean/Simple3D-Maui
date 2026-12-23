@@ -3,6 +3,7 @@ using Android.Content;
 using Android.Graphics;
 using Android.Opengl;
 using Android.Views;
+using Simple3D.Core;
 namespace Simple3D.Maui;
 
 /// <summary>An EGL call failed; <see cref="Recoverable"/> errors are handled by recreating the context.</summary>
@@ -80,8 +81,7 @@ internal sealed class AndroidGpuView : TextureView, TextureView.ISurfaceTextureL
     internal void RequestRender()
     {
         if (_queued || _released || !_owner.CanRenderHardware) return;
-        _queued = true;
-        Post(_drawQueued);
+        _queued = Post(_drawQueued);
     }
     private void DrawFrame()
     {
@@ -100,6 +100,7 @@ internal sealed class AndroidGpuView : TextureView, TextureView.ISurfaceTextureL
             _owner.HardwareFrameSubmitted(Renderer.Name, System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds, size.Width, size.Height);
             presented = true;
         }
+        catch (GpuSceneException error) { _owner.ReportSceneContentError(error); }
         catch (EglException lost) when (lost.Recoverable && _recoveries < MaximumRecoveries && _surfaceTexture is { } surface)
         {
             _recoveries++; _framesSinceRecovery = 0;
@@ -127,7 +128,7 @@ internal sealed class AndroidGpuView : TextureView, TextureView.ISurfaceTextureL
         RequestRender();
     }
 #endif
-    internal void Release() { _released = true; SurfaceTextureListener = null; _surfaceTexture = null; ReleaseContext(); }
+    internal void Release() { _released = true; RemoveCallbacks(_drawQueued); _queued = false; SurfaceTextureListener = null; _surfaceTexture = null; ReleaseContext(); }
     private void ReleaseContext()
     {
         if (_display is not null && !_display.Equals(EGL14.EglNoDisplay))

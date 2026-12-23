@@ -87,7 +87,7 @@ internal static class GlesShaders
         """;
     // Color is sampled with linear filtering so a capped render size upscales smoothly; the mask
     // is fetched exactly. The outline covers background pixels within outlineRadius mask texels.
-    internal const string GlslScreenFragment = """
+    internal const string GlslScreenFragment = $$"""
         #version 300 es
         precision highp float;
         in vec2 texCoord;
@@ -105,8 +105,8 @@ internal static class GlesShaders
                 neighbor=max(neighbor,texelFetch(sceneMask,clamp(p+ivec2(0,r),ivec2(0),hi),0).r);
                 neighbor=max(neighbor,texelFetch(sceneMask,clamp(p-ivec2(0,r),ivec2(0),hi),0).r);
             }
-            if(m>0.5) c=mix(c,vec3(0.3,0.7,1.0),0.25);
-            else if(neighbor>0.5) c=vec3(0.3,0.7,1.0);
+            if(m>0.5) c=mix(c,vec3({{SelectionPalette.TintRgb}}),{{SelectionPalette.TintWeight}});
+            else if(neighbor>0.5) c=vec3({{SelectionPalette.OutlineRgb}});
             outputColor=vec4(c,1);
         }
         """;
