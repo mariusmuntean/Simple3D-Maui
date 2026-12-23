@@ -43,7 +43,7 @@ internal sealed class SceneViewer : ContentView
         _stats = new FrameStats(wide);
         _view.FrameSubmitted += (_, _) => _frames++;
         // The scenes' own cameras suit a landscape view; frame each scene for this view once its size is known.
-        _view.SizeChanged += (_, _) => { if (_framePending) Frame(); };
+        _view.SizeChanged += (_, _) => { if (_framePending) FitWhenReady(); };
 
         var root = new Grid { BackgroundColor = Theme.SceneBackground };
         root.Add(_view);
@@ -159,7 +159,7 @@ internal sealed class SceneViewer : ContentView
 
     private void Fit() => _view.Camera.FitToScene(_view.Scene, (float)Math.Max(.1, _view.Width / Math.Max(1, _view.Height)));
 
-    private void Frame()
+    private void FitWhenReady()
     {
         _framePending = _view.Width <= 0 || _view.Height <= 0;
         if (!_framePending) Fit();
@@ -181,7 +181,7 @@ internal sealed class SceneViewer : ContentView
         _view.Scene = sample.Scene;
         _view.Camera = DemoScenes.CopyCamera(sample.Camera);
         _view.ClearSelection();
-        Frame();
+        FitWhenReady();
         _title.Text = sample.Name;
         _tag.Text = SceneCatalog.LongTag(sample.Name);
         _description.Text = sample.Description;

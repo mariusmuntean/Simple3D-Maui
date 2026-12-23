@@ -38,12 +38,23 @@
   </PropertyGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'net10.0-android'">
     <!-- The accurate model holds full-body tracking far better than the base model (see docs/DEVELOPMENT.md). -->
-    <PackageReference Include="Xamarin.Google.MLKit.PoseDetection.Accurate" Version="117.0.0.23" />
+    <PackageReference Include="Xamarin.Google.MLKit.PoseDetection.Accurate" Version="117.0.0.27" />
     <!-- The face model released with the pose package above, so their shared dependencies agree. -->
-    <PackageReference Include="Xamarin.Google.MLKit.FaceDetection" Version="116.1.7.5" />
+    <PackageReference Include="Xamarin.Google.MLKit.FaceDetection" Version="116.1.7.9" />
     <PackageReference Include="Xamarin.AndroidX.Camera.Camera2" Version="1.5.2.1" />
     <PackageReference Include="Xamarin.AndroidX.Camera.Lifecycle" Version="1.5.2.1" />
     <PackageReference Include="Xamarin.AndroidX.Camera.View" Version="1.5.2.1" />
+    <!-- Keep MAUI 10's navigation graph compatible with the current ML Kit bindings. The explicit
+         Lifecycle/Tracing references align Ktx packages with their resolved dependencies. -->
+    <PackageReference Include="Xamarin.AndroidX.Navigation.Common" Version="2.10.2" />
+    <PackageReference Include="Xamarin.AndroidX.Navigation.Runtime" Version="2.10.2" />
+    <PackageReference Include="Xamarin.AndroidX.Navigation.Fragment" Version="2.10.2" />
+    <PackageReference Include="Xamarin.AndroidX.Navigation.UI" Version="2.10.2" />
+    <PackageReference Include="Xamarin.AndroidX.Tracing.Tracing" Version="2.0.3" />
+    <PackageReference Include="Xamarin.AndroidX.Tracing.Tracing.Ktx" Version="2.0.3" />
+    <PackageReference Include="Xamarin.AndroidX.Lifecycle.LiveData" Version="2.11.0.1" />
+    <PackageReference Include="Xamarin.AndroidX.Lifecycle.LiveData.Core" Version="2.11.0.1" />
+    <PackageReference Include="Xamarin.AndroidX.Lifecycle.LiveData.Core.Ktx" Version="2.11.0.1" />
     <!-- The multiplatform Compose annotation package pulls its JVM jar next to the Android aar; D8 rejects the duplicate classes. -->
     <PackageReference Include="Xamarin.AndroidX.Compose.Runtime.Annotation.Jvm" Version="1.10.0.1" ExcludeAssets="all" PrivateAssets="all" />
   </ItemGroup>
