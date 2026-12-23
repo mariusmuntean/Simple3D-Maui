@@ -42,5 +42,5 @@ Use the `ai-delegation` skill for routes, models and CLI flags. Repo specifics:
 
 - Branch from `main` and open a PR; CI runs on PRs to `main`. `gh-pages` is generated docs output, never a development branch.
 - A change to library capabilities updates its `docs/site/*.md` page, the README capability table and `CHANGELOG.md` in the same commit.
-- Local builds are versioned `0.3.0-dev`. Releases come from a `CHANGELOG.md` heading plus a `vX.Y.Z` tag; see `docs/PACKAGING.md#release`.
+- Local builds are versioned `0.4.0-dev`. Releases come from a `CHANGELOG.md` heading plus a `vX.Y.Z` tag; see `docs/PACKAGING.md#release`.
 - `MauiMinimumVersion` (`Directory.Build.props`) is the oldest MAUI the library supports, not the workload's MAUI.

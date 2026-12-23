@@ -16,7 +16,7 @@ Read [architecture](site/architecture.md), [development](DEVELOPMENT.md) and [pa
 
 Documentation lives at https://mariusmuntean.github.io/Simple3D-Maui/. The tag-driven release workflow builds and publishes it through `scripts/publish-docs.sh` after NuGet publication.
 
-The next release is `0.3.0`; local builds default to `0.3.0-dev`, and release tags supply the package version. Follow the [release flow](PACKAGING.md#release), and record tested platforms and configurations in release notes. Local packing and consumer validation do not imply NuGet.org publication.
+The current release is `0.4.0`; local builds default to `0.4.0-dev`, and release tags supply the package version. Follow the [release flow](PACKAGING.md#release), and record tested platforms and configurations in release notes. Local packing and consumer validation do not imply NuGet.org publication.
 
 ## Keep the docs in sync
 

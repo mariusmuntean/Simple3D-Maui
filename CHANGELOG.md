@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 · 2026-12-23
+
+Consistent selection between renderers, stricter background colors and more robust native rendering.
 
 ### Changes
 
@@ -12,6 +14,18 @@
 - Metal and OpenGL ES highlight the selected shape with the documented mint tint and gold outline, like software rendering, instead of light blue.
 - Replacing `SceneView.Scene` while a shape is selected now raises `SelectionChanged` with `null`.
 - On Android, a texture or morph-target set larger than the device's OpenGL ES limit skips the frame with a diagnostic instead of disabling hardware rendering.
+- Picking in hardware mode uses its own scene data and no longer overwrites the data of the frame being presented.
+- On Android, a redraw request the system rejects no longer blocks later redraws, and a failed mesh or texture upload leaves no half-built cache entry.
+- Native resources are released sooner: frame callbacks and pending redraws on Android, notification observers and gesture recognizers on Apple platforms.
+
+### Performance
+
+- Loading images and glTF textures and calculating normals skip redundant validation and copies. Metal shares texture samplers between textures.
+
+### Gallery and repository
+
+- The Android gallery uses current ML Kit bindings with matching AndroidX packages, which removes dependency conflicts and duplicate native libraries.
+- The solution uses the `.slnx` format.
 
 ## 0.3.0 · 2026-11-07
 
